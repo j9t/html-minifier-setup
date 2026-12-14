@@ -4,6 +4,18 @@ All notable changes to HTML Minifier Setup (HMS) are documented in this file, wh
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+* Stopped calling the recommended configuration the same as the original pages where screenshots or text differed between loads and weren’t compared: The report now says no differences were found in the checks that could be completed (`renderedSame` is `false` with `--json`, while the new `renderedSameInChecks` and `pagesPartial` tell what was checked)
+* Found whitespace that CSS keeps in rules declared directly in `@scope` blocks, which Lightning CSS drops, and which `--no-render` had therefore recommended collapsing
+* Checked `minifyCSS` on CSS Lightning CSS can’t fully read (e.g., declarations directly in `@scope` blocks), which it drops: Without a render check, `minifyCSS` is no longer recommended for such pages
+
+### Changed
+
+* Said the recommended configuration looks the same “on load,” and pointed out, where recommending `removeUnusedCSS`, that it may remove rules for states scripts add later
+
 ## [0.7.0] - 2026-11-25
 
 ### Fixed

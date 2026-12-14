@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert';
-import { analyzePage, findHazards } from '../src/hazards.js';
+import { analyzePage, blockAt, findHazards } from '../src/hazards.js';
 import { createPage } from '../src/pages.js';
 
 /**
@@ -157,11 +157,18 @@ describe('`findHazards`', () => {
     assert.deepStrictEqual(findHazards('collapseWhitespace', context, '<p class="x">a\nb</p>', '<p class="x">a b</p>'), []);
   });
 
-  // Lightning CSS drops these declarations (https://github.com/parcel-bundler/lightningcss/issues/1165)
-  test.todo('Matches whitespace rules declared directly in top-level scopes by the scope root', async () => {
-    const context = await analyze('<style>@scope (.list) { white-space: pre-line }</style>');
-    assert.strictEqual(levels(findHazards('collapseWhitespace', context, '<ul class="list">a\nb</ul>', '<ul class="list">a b</ul>'), 'check').length, 1);
-    assert.deepStrictEqual(findHazards('collapseWhitespace', context, '<p class="x">a\nb</p>', '<p class="x">a b</p>'), []);
+  test('Matches whitespace rules declared directly in top-level scopes by the scope root, which Lightning CSS drops', async () => {
+    for (const css of ['@scope (.list) { white-space: pre-line }', '@media screen { @scope (.list) { color: red; white-space: pre-line; li { color: blue } } }', '@scope (.list) to (.end) { white-space: pre-line }']) {
+      const context = await analyze(`<style>${css}</style>`);
+      assert.strictEqual(levels(findHazards('collapseWhitespace', context, '<ul class="list">a\nb</ul>', '<ul class="list">a b</ul>'), 'check').length, 1, css);
+      assert.deepStrictEqual(findHazards('collapseWhitespace', context, '<p class="x">a\nb</p>', '<p class="x">a b</p>'), [], css);
+    }
+  });
+
+  test('Matches whitespace rules nested in top-level scopes by their selectors', async () => {
+    const context = await analyze('<style>@scope (.card) { color: red; .poem { white-space: pre-line } }</style>');
+    assert.strictEqual(levels(findHazards('collapseWhitespace', context, '<div class="card"><p class="poem">a\nb</p></div>', '<div class="card"><p class="poem">a b</p></div>'), 'check').length, 1);
+    assert.deepStrictEqual(findHazards('collapseWhitespace', context, '<div class="card"><p class="x">a\nb</p></div>', '<div class="card"><p class="x">a b</p></div>'), []);
   });
 
   test('Matches whitespace rules for each element on its own', async () => {
@@ -188,6 +195,21 @@ describe('`findHazards`', () => {
   test('Finds no whitespace hazard where output is unchanged', async () => {
     const context = await analyze('<style>.poem { white-space: pre-line }</style>');
     assert.deepStrictEqual(findHazards('collapseWhitespace', context, '<p>a', '<p>a'), []);
+  });
+
+  test('Flags minifying CSS that Lightning CSS can’t fully read, as it drops what it can’t read', async () => {
+    const context = await analyze('');
+    const scoped = '<style>@scope (.poem) { white-space: pre-line }</style><p class="poem">a\nb</p>';
+    const hazards = findHazards('minifyCSS', context, scoped, '<style>@scope(.poem){}</style><p class="poem">a\nb</p>');
+    assert.strictEqual(levels(hazards, 'check').length, 1);
+    assert.match(hazards[0]?.message ?? '', /@scope \(\.poem\)/);
+    assert.strictEqual(levels(findHazards('minifyCSS', context, '<p style="color: red; *zoom: 1">a</p>', '<p style="color:red">a</p>'), 'check').length, 1);
+  });
+
+  test('Finds no hazard minifying CSS that Lightning CSS reads, or CSS that minifying leaves', async () => {
+    const context = await analyze('');
+    assert.deepStrictEqual(findHazards('minifyCSS', context, '<style>p { color: red }</style><p style="margin: 0 ">a</p>', '<style>p{color:red}</style><p style="margin:0">a</p>'), []);
+    assert.deepStrictEqual(findHazards('minifyCSS', context, '<style>@scope (.poem) { white-space: pre-line }</style><p>a  b</p>', '<style>@scope (.poem) { white-space: pre-line }</style><p>a b</p>'), []);
   });
 
   test('Flags removed comments that look meaningful', async () => {
@@ -271,5 +293,16 @@ describe('`findHazards`', () => {
     assert.match(levels(almost, 'check')[0]?.message ?? '', /from almost standards mode to standards mode/);
     const strict = findHazards('useShortDoctype', context, '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd"><p>x', '<!doctype html><p>x');
     assert.strictEqual(strict.length, 0);
+  });
+});
+
+describe('`blockAt`', () => {
+  test('Returns the contents of the first block from the offset, skipping braces in strings, comments, and escapes', () => {
+    assert.strictEqual(blockAt('a { b } @scope ([x="}"]) { /* } */ c: "{"; d { e } \\} }', 8), ' /* } */ c: "{"; d { e } \\} ');
+  });
+
+  test('Returns the rest where the block isn’t closed, and null where there is none', () => {
+    assert.strictEqual(blockAt('@scope (.a) { b { c }', 0), ' b { c }');
+    assert.strictEqual(blockAt('@scope (.a);', 0), null);
   });
 });

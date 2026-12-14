@@ -337,6 +337,34 @@ describe('`customize`', () => {
     assert.deepStrictEqual(withPresets.presets.map((preset) => [preset.failing, preset.inconclusive]), [[0, 1], [0, 1]]);
   });
 
+  test('Doesn’t claim the configuration looks the same where render checks compared only screenshots or text, still using them', async () => {
+    for (const note of ['Looks different between loads at 800×600, so screenshots weren’t compared', 'Text differs between loads at 800×600, so text wasn’t compared']) {
+      const renderer = {
+        /** @param {import('../src/pages.js').Page} page */
+        async compare(page) {
+          return page.id === 'poem.html'
+            ? { equal: true, inconclusive: false, partial: true, reasons: [], notes: [note] }
+            : { equal: true, inconclusive: false, partial: false, reasons: [], notes: [] };
+        },
+        async close() {}
+      };
+      const result = await customize([...pageHome, ...pagePoem], { renderer, presets: false });
+      assert.strictEqual(result.renderedSame, false, note);
+      assert.strictEqual(result.renderedSameInChecks, true, note);
+      assert.deepStrictEqual(result.pagesPartial, ['poem.html'], note);
+      const collapse = evaluation(result, 'collapseWhitespace');
+      assert.strictEqual(collapse.status, 'accepted', note);
+      assert.ok(!collapse.reasons.some((reason) => reason.message === 'Looks the same where checks were needed'), note);
+    }
+  });
+
+  test('Finds the configuration looking the same only where render checks were complete', async () => {
+    const result = await customize(pageHome, { renderer: fakeRenderer(() => true), presets: false });
+    assert.strictEqual(result.renderedSame, true);
+    assert.strictEqual(result.renderedSameInChecks, true);
+    assert.deepStrictEqual(result.pagesPartial, []);
+  });
+
   test('Takes render checks that fail as inconclusive, naming the page', async () => {
     const renderer = {
       /** @param {import('../src/pages.js').Page} page */

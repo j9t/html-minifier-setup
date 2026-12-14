@@ -42,7 +42,9 @@ import { minifyInWorkers } from './workers.js';
  * @prop {string | null} equivalence Source of the equivalence check, if used (in development)
  * @prop {string[]} notes
  * @prop {PresetComparison[]} presets
- * @prop {boolean} renderedSame Whether the configuration was found to look the same as the original pages, with every file they requested
+ * @prop {boolean} renderedSame Whether the configuration was found to look the same as the original pages on load, with every file they requested, and every check completed
+ * @prop {boolean} renderedSameInChecks Whether the configuration was found to look the same as far as checks were completed, which, on `pagesPartial`, left out screenshots or text
+ * @prop {string[]} pagesPartial Pages whose screenshots or text differ between loads, so that the render check couldn’t compare them
  * @prop {string[]} blocked Files pages requested but the render check didn’t get, as symbolic links lead them outside the site
  * @prop {string[]} failed Style sheets, scripts, and fonts that didn’t load in the render check
  * @prop {number} allowShift Pixels elements were allowed to move by in the render check
@@ -204,6 +206,9 @@ export async function customize(pagesGiven, settings = {}) {
   // changed them)
   /** @type {Set<string>} */
   let pagesUnchecked = new Set();
+  // Pages the last render of the options in use compared only partly (screenshots or text alone)
+  /** @type {Set<string>} */
+  let pagesPartial = new Set();
   // Pages kept options alone make look different, where other options can’t be render-checked
   /** @type {Set<import('./pages.js').Page>} */
   let pagesKeptDiffer = new Set();
@@ -238,7 +243,7 @@ export async function customize(pagesGiven, settings = {}) {
       for (const file of verdict.failed ?? []) failed.add(file);
       return verdict;
     } catch (err) {
-      return { equal: false, inconclusive: true, reasons: [], notes: [`Couldn’t be render-checked: ${messageOf(err)}`] };
+      return { equal: false, inconclusive: true, partial: true, reasons: [], notes: [`Couldn’t be render-checked: ${messageOf(err)}`] };
     }
   };
   // Pages as minified with the carried options alone, which every configuration builds on, so
@@ -408,7 +413,7 @@ export async function customize(pagesGiven, settings = {}) {
      * @param {import('./pages.js').Page[]} subset
      * @param {Record<string, unknown>} options
      * @param {{detail: string, counter?: {done: number}, total?: number}} step Where this is in the current stage, whose renders `counter` counts
-     * @returns {Promise<{failures: {page: import('./pages.js').Page, verdict: import('./render.js').Verdict}[], inconclusive: Set<string>}>}
+     * @returns {Promise<{failures: {page: import('./pages.js').Page, verdict: import('./render.js').Verdict}[], inconclusive: Set<string>, partial: Set<string>}>}
      */
     const failingPages = async (subset, options, { detail, counter = { done: 0 }, total = subset.length }) => {
       onProgress({ phase: 'render', detail, current: counter.done, total });
@@ -421,7 +426,8 @@ export async function customize(pagesGiven, settings = {}) {
       }));
       return {
         failures: verdicts.filter(({ verdict }) => !verdict.equal && !verdict.inconclusive),
-        inconclusive: new Set(verdicts.filter(({ verdict }) => verdict.inconclusive).map(({ page }) => page.id))
+        inconclusive: new Set(verdicts.filter(({ verdict }) => verdict.inconclusive).map(({ page }) => page.id)),
+        partial: new Set(verdicts.filter(({ verdict }) => verdict.partial && !verdict.inconclusive).map(({ page }) => page.id))
       };
     };
     /** @param {{page: import('./pages.js').Page, verdict: import('./render.js').Verdict}[]} failures */
@@ -429,7 +435,7 @@ export async function customize(pagesGiven, settings = {}) {
 
     let round = 0;
     for (; round < MAX_RENDER_ROUNDS; round++) {
-      const { failures: failuresAll, inconclusive } = await failingPages(pages, combine(inUse()), { detail: `${inUse().length} options together${round ? ` (round ${round + 1})` : ''}` });
+      const { failures: failuresAll, inconclusive, partial } = await failingPages(pages, combine(inUse()), { detail: `${inUse().length} options together${round ? ` (round ${round + 1})` : ''}` });
       const kept = inUse().filter((evaluation) => evaluation.status === 'kept');
       pagesKeptDiffer = new Set();
       if (failuresAll.length && kept.length) {
@@ -438,6 +444,7 @@ export async function customize(pagesGiven, settings = {}) {
       }
       const failures = failuresAll.filter(({ page }) => !pagesKeptDiffer.has(page));
       pagesUnchecked = new Set([...inconclusive, ...[...pagesKeptDiffer].map((page) => page.id)]);
+      pagesPartial = partial;
       if (!failures.length) break;
       const subset = failures.map(({ page }) => page);
       const testable = inUse().filter((evaluation) => evaluation.status === 'accepted');
@@ -474,7 +481,7 @@ export async function customize(pagesGiven, settings = {}) {
     }
     for (const evaluation of inUse()) {
       const checks = evaluation.reasons.filter((reason) => reason.level === 'check');
-      const settled = checks.length && !checks.some((reason) => reason.page !== undefined && pagesUnchecked.has(reason.page));
+      const settled = checks.length && !checks.some((reason) => reason.page !== undefined && (pagesUnchecked.has(reason.page) || pagesPartial.has(reason.page)));
       if (settled && !evaluation.reasons.some((reason) => reason.message === MESSAGE_RENDERS_SAME)) {
         evaluation.reasons.push({ level: 'info', message: MESSAGE_RENDERS_SAME });
       }
@@ -570,6 +577,7 @@ export async function customize(pagesGiven, settings = {}) {
     };
   }));
   const [baseline, final] = await measuring;
+  const renderedSameInChecks = Boolean(renderer) && !renderLimitReached && !pagesUnchecked.size && !blocked.size && !failed.size && !referencesDiffer;
 
   return {
     metric,
@@ -583,7 +591,9 @@ export async function customize(pagesGiven, settings = {}) {
     equivalence: equivalence?.source ?? null,
     notes: [...notes, ...[...pagesKeptDiffer].map((page) => `${page.id}: Looks different with the kept options alone, so other options weren’t render-checked on it`)],
     presets: comparisons,
-    renderedSame: Boolean(renderer) && !renderLimitReached && !pagesUnchecked.size && !blocked.size && !failed.size && !referencesDiffer,
+    renderedSame: renderedSameInChecks && !pagesPartial.size,
+    renderedSameInChecks,
+    pagesPartial: [...pagesPartial].sort(),
     blocked: [...blocked].sort(),
     failed: [...failed].sort(),
     allowShift: renderer?.allowShift ?? 0,

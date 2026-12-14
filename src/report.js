@@ -297,8 +297,10 @@ export function formatReport(result, { renderReason = '', color = false, verbose
     : failed.length
       ? paint('warning', `${renderedAs}: The recommended configuration may not look the same as the original pages, as files didn’t load`, color)
       : result.renderedSame
-        ? paint('success', `${renderedAs}: The recommended configuration looks the same as the original pages`, color)
-        : paint('warning', `${renderedAs}: The recommended configuration may not look the same as the original pages (see notes)`, color);
+        ? paint('success', `${renderedAs}: The recommended configuration looks the same as the original pages on load`, color)
+        : result.renderedSameInChecks && result.pagesPartial.length
+          ? paint('warning', `${renderedAs}: The recommended configuration showed no differences in the checks that could be completed—on ${pagesOf(result.pagesPartial.length, result.pages.length)}, screenshots or text differ between loads and weren’t compared (see notes)`, color)
+          : paint('warning', `${renderedAs}: The recommended configuration may not look the same as the original pages (see notes)`, color);
   const lines = [
     `• Evaluated ${result.pagesFound ? `${result.pages.length} of ${result.pagesFound.toLocaleString('en-US')} pages` : `${result.pages.length} page${result.pages.length === 1 ? '' : 's'}`}${dirShared ? ` in ${dirShared}` : ''}${result.pagesFound ? ' (use `--sample` to evaluate more)' : ''}, judging gains by ${NAMES_METRIC[metric]} size`,
     result.rendered
@@ -306,6 +308,9 @@ export function formatReport(result, { renderReason = '', color = false, verbose
       : `• Not render-checked${renderReason ? `: ${renderReason}` : ''}—options that need a render check aren’t recommended`,
     ...result.rendered && blocked.length ? [`• ${paint('warning', `Rendered without ${blocked.length} file${blocked.length === 1 ? '' : 's'} that symbolic links lead to outside the site (${listShort(blocked)}), which may change how pages look—\`--follow-links\` follows them`, color)}`] : [],
     ...result.rendered && failed.length ? [`• ${paint('warning', `Rendered without ${failed.length} file${failed.length === 1 ? '' : 's'} that didn’t load (${listShort(failed)}), which may change how pages look`, color)}`] : [],
+    ...evaluations.some((evaluation) => evaluation.name === 'removeUnusedCSS' && (evaluation.status === 'accepted' || evaluation.status === 'kept'))
+      ? ['• `removeUnusedCSS` removes rules for what the markup doesn’t contain, including states scripts may add after load (e.g., open menus), which the render check doesn’t see—test those states']
+      : [],
     // Only in development
     ...result.equivalence ? [`• Equivalence-checked with ${result.equivalence}`] : [],
     '',

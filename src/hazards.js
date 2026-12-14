@@ -169,6 +169,34 @@ function keepingWhitespace(declaration) {
 }
 
 /**
+ * The contents of the first block at or after `offset`, up to the end where it isn’t closed,
+ * skipping comments and strings
+ * @param {string} code
+ * @param {number} offset
+ */
+export function blockAt(code, offset) {
+  let depth = 0;
+  let start = -1;
+  for (let index = offset; index < code.length; index++) {
+    const char = code[index];
+    if (char === '\\') {
+      index++;
+    } else if (char === '/' && code[index + 1] === '*') {
+      const end = code.indexOf('*/', index + 2);
+      if (end < 0) break;
+      index = end + 1;
+    } else if (char === '"' || char === "'") {
+      for (index++; index < code.length && code[index] !== char && code[index] !== '\n'; index++) if (code[index] === '\\') index++;
+    } else if (char === '{') {
+      if (depth++ === 0) start = index + 1;
+    } else if (char === '}' && depth && --depth === 0) {
+      return code.slice(start, index);
+    }
+  }
+  return start < 0 ? null : code.slice(start);
+}
+
+/**
  * Style rules of a style sheet, including nested ones, and what it imports; as in browsers,
  * invalid rules are dropped
  * @param {string} css
@@ -178,47 +206,85 @@ function readStyles(css) {
   const rules = [];
   /** @type {string[]} */
   const imports = [];
-  const lineStarts = [0, ...[...css.matchAll(/\r\n|[\n\r\f]/g)].map((match) => match.index + match[0].length)];
-  /** @param {{line: number, column: number}} loc */
-  const selectorAt = ({ line, column }) => {
-    const offset = (lineStarts[line] ?? 0) + column - 1;
-    const end = css.indexOf('{', offset);
-    return css.slice(offset, end < 0 ? undefined : end).trim();
-  };
   /**
-   * @param {Rule[]} children
-   * @param {CssRule | null} parent
+   * @param {string} code
+   * @param {CssRule | null} parentTop Parent of top-level rules
+   * @param {string} [selectorTop] Selector to show for top-level rules
    */
-  const collect = (children, parent) => {
-    for (const child of children) {
-      if (child.type === 'import') {
-        imports.push(child.value.url);
-      } else if (child.type === 'style') {
-        const { declarations = [], importantDeclarations = [] } = child.value.declarations ?? {};
-        const rule = { selectors: child.value.selectors, parent, declarations: [...declarations, ...importantDeclarations], selector: selectorAt(child.value.loc) };
-        rules.push(rule);
-        collect(child.value.rules ?? [], rule);
-      } else if (child.type === 'scope') {
-        // `&` in a scope stands for its root, which, without a selector, may be any element
-        const { scopeStart, scopeEnd, rules: scoped, loc } = child.value;
-        const scope = { selectors: scopeStart ?? [[]], parent, declarations: [], selector: selectorAt(loc) };
-        rules.push(scope);
-        if (scopeEnd) rules.push({ ...scope, selectors: scopeEnd, parent: scope });
-        collect(scoped, scope);
-      } else if (child.type === 'nested-declarations' && parent) {
-        const { declarations = [], importantDeclarations = [] } = child.value.declarations ?? {};
-        rules.push({ ...parent, selectors: [[{ type: 'nesting' }]], parent, declarations: [...declarations, ...importantDeclarations] });
-      } else if ('value' in child && child.value && 'rules' in child.value && Array.isArray(child.value.rules)) {
-        collect(/** @type {Rule[]} */ (child.value.rules), parent);
+  const read = (code, parentTop, selectorTop) => {
+    const lineStarts = [0, ...[...code.matchAll(/\r\n|[\n\r\f]/g)].map((match) => match.index + match[0].length)];
+    /** @param {{line: number, column: number}} loc */
+    const offsetAt = ({ line, column }) => (lineStarts[line] ?? 0) + column - 1;
+    /** @param {{line: number, column: number}} loc */
+    const selectorAt = (loc) => {
+      const offset = offsetAt(loc);
+      const end = code.indexOf('{', offset);
+      return code.slice(offset, end < 0 ? undefined : end).trim();
+    };
+    /**
+     * @param {Rule[]} children
+     * @param {CssRule | null} parent
+     */
+    const collect = (children, parent) => {
+      for (const child of children) {
+        if (child.type === 'import') {
+          imports.push(child.value.url);
+        } else if (child.type === 'style') {
+          const { declarations = [], importantDeclarations = [] } = child.value.declarations ?? {};
+          const selector = selectorTop && parent === parentTop ? selectorTop : selectorAt(child.value.loc);
+          const rule = { selectors: child.value.selectors, parent, declarations: [...declarations, ...importantDeclarations], selector };
+          rules.push(rule);
+          collect(child.value.rules ?? [], rule);
+        } else if (child.type === 'scope') {
+          // `&` in a scope stands for its root, which, without a selector, may be any element
+          const { scopeStart, scopeEnd, rules: scoped, loc } = child.value;
+          const scope = { selectors: scopeStart ?? [[]], parent, declarations: [], selector: selectorAt(loc) };
+          rules.push(scope);
+          if (scopeEnd) rules.push({ ...scope, selectors: scopeEnd, parent: scope });
+          // Read again as nested in the root, as Lightning CSS drops what top-level scopes
+          // declare directly (https://github.com/parcel-bundler/lightningcss/issues/1165)
+          const body = blockAt(code, offsetAt(loc));
+          if (body === null) {
+            collect(scoped, scope);
+          } else {
+            read(`&{${body}}`, scope, scope.selector);
+          }
+        } else if (child.type === 'nested-declarations' && parent) {
+          const { declarations = [], importantDeclarations = [] } = child.value.declarations ?? {};
+          rules.push({ ...parent, selectors: [[{ type: 'nesting' }]], parent, declarations: [...declarations, ...importantDeclarations] });
+        } else if ('value' in child && child.value && 'rules' in child.value && Array.isArray(child.value.rules)) {
+          collect(/** @type {Rule[]} */ (child.value.rules), parent);
+        }
       }
+    };
+    /** @type {Rule[]} */
+    let sheetRules = [];
+    try {
+      transform({ filename: 'style.css', code: Buffer.from(code), errorRecovery: true, visitor: { StyleSheet: (sheet) => { sheetRules = sheet.rules; } } });
+    } catch {
+      // Errors aren’t recovered from in every case, and a style sheet that can’t be read has no
+      // rules
     }
+    collect(sheetRules, parentTop);
   };
-  try {
-    transform({ filename: 'style.css', code: Buffer.from(css), errorRecovery: true, visitor: { StyleSheet: (sheet) => collect(sheet.rules, null) } });
-  } catch {
-    // Errors aren’t recovered from in every case, and a style sheet that can’t be read has no rules
-  }
+  read(css, null);
   return { rules, imports };
+}
+
+/**
+ * The first problem Lightning CSS has reading CSS, which, recovering, it drops
+ * @param {string} css
+ * @param {boolean} inAttribute
+ */
+function problemReading(css, inAttribute) {
+  try {
+    const { warnings } = inAttribute
+      ? transformStyleAttribute({ code: Buffer.from(css), errorRecovery: true })
+      : transform({ filename: 'style.css', code: Buffer.from(css), errorRecovery: true });
+    return warnings[0]?.message;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
 }
 
 /**
@@ -376,6 +442,23 @@ export function findHazards(name, context, before, after) {
     const applying = rulesMatching(context.whitespaceRules, elements);
     if (applying.length) {
       hazards.push({ level: 'check', message: `Collapses whitespace that CSS keeps (${applying.slice(0, 2).map((rule) => rule.text).join('; ')})` });
+    }
+  }
+
+  // @@ Narrow or drop once HTML Minifier keeps CSS Lightning CSS can’t fully read (e.g., `@scope`)
+  if (name === 'minifyCSS') {
+    /** @param {string} html */
+    const styles = (html) => elementsOf(html).flatMap((element) => [
+      ...element.tagName === 'style' ? [JSON.stringify([false, textOf(element)])] : [],
+      ...element.attrs.filter((item) => item.name === 'style').map((item) => JSON.stringify([true, item.value]))
+    ]);
+    let count = 0;
+    for (const key of removed(styles(before), styles(after))) {
+      const [inAttribute, css] = /** @type {[boolean, string]} */ (JSON.parse(key));
+      const problem = problemReading(css, inAttribute);
+      if (problem && count++ < MAX_PER_KIND) {
+        hazards.push({ level: 'check', message: `Minifies CSS that Lightning CSS can’t fully read, which it drops (${problem}): ${clip(css.trim().replace(/\s+/g, ' '), 40)}` });
+      }
     }
   }
 

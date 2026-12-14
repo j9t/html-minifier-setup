@@ -79,6 +79,7 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
     const verdict = await r.compare(page, '<!doctype html><p>a b');
     assert.deepStrictEqual(verdict.reasons, []);
     assert.strictEqual(verdict.equal, true);
+    assert.strictEqual(verdict.partial, false);
   });
 
   test('Finds whitespace that linked CSS keeps', async () => {
@@ -101,7 +102,17 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
     const page = createPage({ id: 'd.html', html: '<!doctype html><p style="color: transparent">x</p><script>document.querySelector("p").textContent = Math.random()</script>' });
     const verdict = await r.compare(page, page.html);
     assert.strictEqual(verdict.equal, true);
+    assert.strictEqual(verdict.partial, true);
     assert.match(verdict.notes.join(), /Text differs between loads/);
+  });
+
+  test('Doesn’t compare screenshots that differ between loads of the original, finding the comparison partial', async () => {
+    const page = createPage({ id: 'd2.html', html: '<!doctype html><p>x</p><script>document.body.style.background = `hsl(${Math.random() * 360} 50% 50%)`</script>' });
+    const verdict = await r.compare(page, page.html);
+    assert.strictEqual(verdict.equal, true);
+    assert.strictEqual(verdict.inconclusive, false);
+    assert.strictEqual(verdict.partial, true);
+    assert.match(verdict.notes.join(), /Looks different between loads/);
   });
 
   test('Finds the comparison inconclusive where the original’s looks and text both differ between loads', async () => {

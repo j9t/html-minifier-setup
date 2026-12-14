@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { minify } from 'html-minifier';
 
 const dirTest = path.dirname(fileURLToPath(import.meta.url));
 const dirSite = path.join(dirTest, 'fixtures', 'site');
@@ -54,6 +55,18 @@ describe('CLI', () => {
     assert.match(stdout, /"\$schema"/);
     assert.match(stdout, /not render-checked/i);
     assert.match(stdout, /Recommended configuration:/);
+  });
+
+  test('Recommends no options without a render check that break whitespace CSS keeps in scopes', async () => {
+    const page = '<!DOCTYPE html>\n<html>\n\t<head>\n\t\t<style>@scope (.poem) { white-space: pre-line }</style>\n\t</head>\n\t<body>\n\t\t<div class="poem">Roses are red\n\t\tViolets are blue</div>\n\t</body>\n</html>';
+    await inDir({ 'index.html': page }, async (dir) => {
+      const { code, stdout, stderr } = await run([dir, ...FLAGS, '--json']);
+      assert.strictEqual(code, 0, stderr);
+      const { options } = JSON.parse(stdout);
+      const minified = await minify(page, options);
+      assert.match(minified, /white-space: ?pre-line/, JSON.stringify(options));
+      assert.match(minified, /red\n\s*Violets/, JSON.stringify(options));
+    });
   });
 
   test('Names how many pages the sample was taken from', async () => {

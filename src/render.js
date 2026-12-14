@@ -13,6 +13,7 @@ import { differencesOutside, looksSame } from './screenshots.js';
  * @typedef {object} Verdict
  * @prop {boolean} equal
  * @prop {boolean} inconclusive Whether, at some viewport, nothing but script errors could be compared, and none differed
+ * @prop {boolean} [partial] Whether, at some viewport, screenshots or text couldn’t be compared
  * @prop {string[]} reasons Why the minified page isn’t equal
  * @prop {string[]} notes What limited the comparison
  * @prop {string[]} [blocked] Files pages requested but didn’t get, as symbolic links lead them outside the site
@@ -516,6 +517,7 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
       let blind = false;
       const at = describeViewport(viewport);
       const [{ capture: before, stableShot, stableText }, after] = await Promise.all([original(page, viewport), capture(page, html, viewport)]);
+      const partial = !stableShot || !stableText;
       if (!stableShot && !stableText) {
         blind = true;
         notes.push(`Looks and reads different between loads at ${at}, so only script errors were compared`);
@@ -556,16 +558,17 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
       for (const error of errorsNew) reasons.push(`New script error at ${at}: ${error.split('\n')[0]?.slice(0, 120)}`);
       // Only where moving is all that differs
       const shiftOnly = shift !== null && reasons.length === 1 ? shift : null;
-      return { reasons, notes, blind, shift: shiftOnly, blocked: [...before.blocked, ...after.blocked], failed: [...before.failed, ...after.failed] };
+      return { reasons, notes, blind, partial, shift: shiftOnly, blocked: [...before.blocked, ...after.blocked], failed: [...before.failed, ...after.failed] };
     }));
     const reasons = [...new Set(results.flatMap((result) => result.reasons))];
     const notes = [...new Set(results.flatMap((result) => result.notes))];
     const inconclusive = results.some((result) => result.blind) && reasons.length === 0;
+    const partial = results.some((result) => result.partial);
     const blocked = [...new Set(results.flatMap((result) => result.blocked))].sort();
     const failed = [...new Set(results.flatMap((result) => result.failed))].sort();
     const differing = results.filter((result) => result.reasons.length);
     const shift = differing.length && differing.every((result) => result.shift !== null) ? Math.max(...differing.map((result) => /** @type {number} */ (result.shift))) : null;
-    return { equal: reasons.length === 0 && !inconclusive, inconclusive, reasons, notes, blocked, failed, shift };
+    return { equal: reasons.length === 0 && !inconclusive, inconclusive, partial, reasons, notes, blocked, failed, shift };
   }
 
   return {
