@@ -517,6 +517,15 @@ describe('`formatReport` rendering', () => {
     assert.match(report, /Render-checked in Chrome 157 at 1280×800: The recommended configuration showed no differences in the checks that could be completed—on 2 of 3 pages, screenshots or text differ between loads and weren’t compared \(see notes\)/);
   });
 
+  test('Says no differences were found, not that presets look the same, where pages were only partly checked', () => {
+    const result = resultOf(SIZES);
+    result.pages = ['a.html', 'b.html', 'c.html'];
+    result.presets = [{ name: 'conservative', size: 440, failing: 0, inconclusive: 0, partial: 1, errors: 0, rejected: [] }];
+    const report = formatReport(result, { color: true });
+    assert.match(report, /conservative +440 B +10\.0% larger +no differences found \(screenshots or text not compared on 1 of 3 pages\)/);
+    assert.doesNotMatch(report, new RegExp(`${ESC}\\[32mno differences`));
+  });
+
   test('Says unused CSS rules are removed by what pages show on load, where recommending that', () => {
     const result = resultOf(SIZES, [{ name: 'removeUnusedCSS', status: 'accepted' }]);
     Object.assign(result, { rendered: true, renderedSame: true, viewports: ['1280×800'] });

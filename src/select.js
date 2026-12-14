@@ -58,6 +58,7 @@ import { minifyInWorkers } from './workers.js';
  * @prop {number} size Over the pages the preset could minify, by the metric
  * @prop {number | null} failing Pages rendering differently, if render-checked
  * @prop {number | null} inconclusive Pages whose render check was inconclusive, if render-checked
+ * @prop {number | null} partial Pages whose render check compared only screenshots or text, if render-checked
  * @prop {number | null} shift Pixels elements move by at most, where that is all that differs on the pages rendering differently
  * @prop {number} errors Pages the preset couldn’t minify
  * @prop {string[]} rejected Options the preset includes that were rejected
@@ -568,6 +569,7 @@ export async function customize(pagesGiven, settings = {}) {
       failing: verdicts ? failing.length : null,
       shift: failing.length && failing.every((verdict) => typeof verdict.shift === 'number') ? Math.max(...failing.map((verdict) => /** @type {number} */ (verdict.shift))) : null,
       inconclusive: verdicts ? verdicts.filter((verdict) => verdict.inconclusive).length : null,
+      partial: verdicts ? verdicts.filter((verdict) => verdict.partial && !verdict.inconclusive).length : null,
       errors,
       rejected: Object.keys(preset).filter((key) => {
         const evaluation = evaluations.get(key);

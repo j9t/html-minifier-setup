@@ -358,6 +358,18 @@ describe('`customize`', () => {
     }
   });
 
+  test('Counts pages presets were only partly render-checked on', async () => {
+    const renderer = {
+      /** @param {import('../src/pages.js').Page} page */
+      async compare(page) {
+        return { equal: true, inconclusive: false, partial: page.id === 'poem.html', reasons: [], notes: [] };
+      },
+      async close() {}
+    };
+    const result = await customize([...pageHome, ...pagePoem], { renderer });
+    assert.deepStrictEqual(result.presets.map((preset) => [preset.failing, preset.partial]), [[0, 1], [0, 1]]);
+  });
+
   test('Finds the configuration looking the same only where render checks were complete', async () => {
     const result = await customize(pageHome, { renderer: fakeRenderer(() => true), presets: false });
     assert.strictEqual(result.renderedSame, true);

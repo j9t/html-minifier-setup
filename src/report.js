@@ -344,7 +344,9 @@ export function formatReport(result, { renderReason = '', color = false, verbose
           ? paint('failure', `looks different on ${pagesOf(preset.failing, checked)}${preset.shift ? ` (moves elements by up to ${preset.shift} px)` : ''}${preset.inconclusive ? `, inconclusive on ${preset.inconclusive}` : ''}`, color)
           : preset.inconclusive
             ? `inconclusive on ${pagesOf(preset.inconclusive, checked)}`
-            : paint('success', preset.errors ? `looks the same on the other ${checked} page${checked === 1 ? '' : 's'}` : 'looks the same', color);
+            : preset.partial
+              ? `no differences found (screenshots or text not compared on ${pagesOf(preset.partial, checked)})`
+              : paint('success', preset.errors ? `looks the same on the other ${checked} page${checked === 1 ? '' : 's'}` : 'looks the same', color);
       /** @param {string[]} names */
       const listNames = (names) => paint('failure', names.map((name) => `\`${name}\``).join(', '), color);
       // Options switching modes are named for that, as their render differences come down to it

@@ -72,7 +72,7 @@ Where full whitespace collapsing breaks a page, HTML Minifier Setup falls back t
 
 | Check | Catches | Needs |
 | --- | --- | --- |
-| Static | What scripts and style sheets of the page (including linked local or same-origin ones) rely on: comments that frameworks read (e.g., Knockout, Lit, hydration markers), empty elements scripts fill, classes scripts add after `removeUnusedCSS` removed their rules, attributes that style sheets or scripts select on, CSS that keeps whitespace, and CSS that `minifyCSS` drops as Lightning CSS can’t fully read it (e.g., declarations directly in `@scope` blocks, or old Internet Explorer hacks) | Nothing |
+| Static | What scripts and style sheets of the page (including linked local or same-origin ones) rely on: comments that frameworks read (e.g., Knockout, Lit, hydration markers), empty elements scripts fill, classes scripts add after `removeUnusedCSS` removed their rules, attributes that style sheets or scripts select on, CSS that keeps whitespace, and CSS that `minifyCSS` would drop (e.g., in `@scope` blocks) | Nothing |
 | Render | Anything that changes what the page looks like on load, or adds script errors | Chromium, Chrome, or Edge |
 
 In the report, options are _recommended_, _kept_ (as asked), or not used because they _don’t fit_ these pages, are _in effect already_, have _no gain_ by the chosen metric, have _no effect_, or were _skipped_. With `--json`, statuses are `accepted`, `kept`, `rejected`, `in-effect`, `no-gain`, `no-effect`, and `skipped`.
