@@ -370,6 +370,33 @@ describe('`customize`', () => {
     assert.deepStrictEqual(result.presets.map((preset) => [preset.failing, preset.partial]), [[0, 1], [0, 1]]);
   });
 
+  test('Doesn’t claim the configuration looks the same where the pages minified without options were only partly compared with the originals', async () => {
+    const page = createPage({ id: 'ignore.html', html: '<p>a <!-- htmlmin:ignore -->b<!-- htmlmin:ignore -->\n\n<!-- c --><p>d</p>', resources: {} });
+    const renderer = {
+      /** @param {import('../src/pages.js').Page} reference */
+      async compare(reference) {
+        return { equal: true, inconclusive: false, partial: reference.html.includes('htmlmin:ignore'), reasons: [], notes: [] };
+      },
+      async close() {}
+    };
+    const result = await customize([page], { renderer, presets: false });
+    assert.strictEqual(result.renderedSame, false);
+    assert.deepStrictEqual(result.pagesPartial, ['ignore.html']);
+  });
+
+  test('Counts partly checked pages that share IDs, as from different roots, each', async () => {
+    const html = '<p>a</p>\n\n<p>b</p>';
+    const twins = [createPage({ id: 'index.html', html, root: '/a', resources: {} }), createPage({ id: 'index.html', html, root: '/b', resources: {} })];
+    const renderer = {
+      async compare() {
+        return { equal: true, inconclusive: false, partial: true, reasons: [], notes: [] };
+      },
+      async close() {}
+    };
+    const result = await customize(twins, { renderer, presets: false });
+    assert.deepStrictEqual(result.pagesPartial, ['index.html', 'index.html']);
+  });
+
   test('Finds the configuration looking the same only where render checks were complete', async () => {
     const result = await customize(pageHome, { renderer: fakeRenderer(() => true), presets: false });
     assert.strictEqual(result.renderedSame, true);

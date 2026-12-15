@@ -207,9 +207,13 @@ export async function customize(pagesGiven, settings = {}) {
   // changed them)
   /** @type {Set<string>} */
   let pagesUnchecked = new Set();
-  // Pages the last render of the options in use compared only partly (screenshots or text alone)
-  /** @type {Set<string>} */
+  // Pages the last render of the options in use compared only partly (screenshots or text alone),
+  // by page, as pages from different roots may share IDs
+  /** @type {Set<import('./pages.js').Page>} */
   let pagesPartial = new Set();
+  // Pages whose output without options was compared with the original only partly
+  /** @type {Set<import('./pages.js').Page>} */
+  const referencesPartial = new Set();
   // Pages kept options alone make look different, where other options can’t be render-checked
   /** @type {Set<import('./pages.js').Page>} */
   let pagesKeptDiffer = new Set();
@@ -261,6 +265,7 @@ export async function customize(pagesGiven, settings = {}) {
       references.set(page, { ...page, html });
       const verdict = await compareWith(page, html);
       for (const note of verdict.notes) notes.add(`${page.id}: ${note}`);
+      if (verdict.partial && !verdict.inconclusive) referencesPartial.add(page);
       if (verdict.equal) return;
       referencesDiffer = true;
       if (verdict.inconclusive) {
@@ -414,7 +419,7 @@ export async function customize(pagesGiven, settings = {}) {
      * @param {import('./pages.js').Page[]} subset
      * @param {Record<string, unknown>} options
      * @param {{detail: string, counter?: {done: number}, total?: number}} step Where this is in the current stage, whose renders `counter` counts
-     * @returns {Promise<{failures: {page: import('./pages.js').Page, verdict: import('./render.js').Verdict}[], inconclusive: Set<string>, partial: Set<string>}>}
+     * @returns {Promise<{failures: {page: import('./pages.js').Page, verdict: import('./render.js').Verdict}[], inconclusive: Set<string>, partial: Set<import('./pages.js').Page>}>}
      */
     const failingPages = async (subset, options, { detail, counter = { done: 0 }, total = subset.length }) => {
       onProgress({ phase: 'render', detail, current: counter.done, total });
@@ -428,7 +433,7 @@ export async function customize(pagesGiven, settings = {}) {
       return {
         failures: verdicts.filter(({ verdict }) => !verdict.equal && !verdict.inconclusive),
         inconclusive: new Set(verdicts.filter(({ verdict }) => verdict.inconclusive).map(({ page }) => page.id)),
-        partial: new Set(verdicts.filter(({ verdict }) => verdict.partial && !verdict.inconclusive).map(({ page }) => page.id))
+        partial: new Set(verdicts.filter(({ verdict }) => verdict.partial && !verdict.inconclusive).map(({ page }) => page))
       };
     };
     /** @param {{page: import('./pages.js').Page, verdict: import('./render.js').Verdict}[]} failures */
@@ -445,7 +450,7 @@ export async function customize(pagesGiven, settings = {}) {
       }
       const failures = failuresAll.filter(({ page }) => !pagesKeptDiffer.has(page));
       pagesUnchecked = new Set([...inconclusive, ...[...pagesKeptDiffer].map((page) => page.id)]);
-      pagesPartial = partial;
+      pagesPartial = new Set([...referencesPartial, ...partial]);
       if (!failures.length) break;
       const subset = failures.map(({ page }) => page);
       const testable = inUse().filter((evaluation) => evaluation.status === 'accepted');
@@ -480,9 +485,10 @@ export async function customize(pagesGiven, settings = {}) {
       renderLimitReached = true;
       notes.add(`Pages still rendered differently after ${MAX_RENDER_ROUNDS} rounds of setting options aside, so the configuration may not look the same`);
     }
+    const idsPartial = new Set([...pagesPartial].map((page) => page.id));
     for (const evaluation of inUse()) {
       const checks = evaluation.reasons.filter((reason) => reason.level === 'check');
-      const settled = checks.length && !checks.some((reason) => reason.page !== undefined && (pagesUnchecked.has(reason.page) || pagesPartial.has(reason.page)));
+      const settled = checks.length && !checks.some((reason) => reason.page !== undefined && (pagesUnchecked.has(reason.page) || idsPartial.has(reason.page)));
       if (settled && !evaluation.reasons.some((reason) => reason.message === MESSAGE_RENDERS_SAME)) {
         evaluation.reasons.push({ level: 'info', message: MESSAGE_RENDERS_SAME });
       }
@@ -595,7 +601,7 @@ export async function customize(pagesGiven, settings = {}) {
     presets: comparisons,
     renderedSame: renderedSameInChecks && !pagesPartial.size,
     renderedSameInChecks,
-    pagesPartial: [...pagesPartial].sort(),
+    pagesPartial: [...pagesPartial].map((page) => page.id).sort(),
     blocked: [...blocked].sort(),
     failed: [...failed].sort(),
     allowShift: renderer?.allowShift ?? 0,

@@ -301,6 +301,11 @@ describe('`blockAt`', () => {
     assert.strictEqual(blockAt('a { b } @scope ([x="}"]) { /* } */ c: "{"; d { e } \\} }', 8), ' /* } */ c: "{"; d { e } \\} ');
   });
 
+  test('Skips braces in unquoted URLs, which are part of them', () => {
+    assert.strictEqual(blockAt('@scope (.a) { b: url(x}y{.png); c: d } e { }', 0), ' b: url(x}y{.png); c: d ');
+    assert.strictEqual(blockAt('@scope (.a) { b: myurl(x); c: "}" }', 0), ' b: myurl(x); c: "}" ');
+  });
+
   test('Returns the rest where the block isn’t closed, and null where there is none', () => {
     assert.strictEqual(blockAt('@scope (.a) { b { c }', 0), ' b { c }');
     assert.strictEqual(blockAt('@scope (.a);', 0), null);

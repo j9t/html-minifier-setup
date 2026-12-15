@@ -39,6 +39,8 @@ const RE_STRING_LITERAL = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 const RE_WORD = /[\w-]+/g;
 // What separates classes in HTML, unlike JavaScript’s `\s`, which includes no-break spaces
 const RE_WHITESPACE_ASCII = /[ \t\n\f\r]+/;
+// URLs that, unquoted, may hold braces
+const RE_URL_UNQUOTED = /url\(\s*(?=[^\s"')])/iy;
 const RE_ESCAPE_JS = /\\(?:u\{([\da-f]+)\}|u([\da-f]{4})|x([\da-f]{2})|([\s\S]))/gi;
 /** @type {Record<string, string>} */
 const ESCAPES_JS = { 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v', '0': '\0' };
@@ -169,8 +171,19 @@ function keepingWhitespace(declaration) {
 }
 
 /**
+ * Whether an unquoted URL, which may hold braces, starts at `index`
+ * @param {string} code
+ * @param {number} index
+ */
+function startsUnquotedUrl(code, index) {
+  if (/[\w-]/.test(code[index - 1] ?? '')) return false;
+  RE_URL_UNQUOTED.lastIndex = index;
+  return RE_URL_UNQUOTED.test(code);
+}
+
+/**
  * The contents of the first block at or after `offset`, up to the end where it isn’t closed,
- * skipping comments and strings
+ * skipping comments, strings, and unquoted URLs
  * @param {string} code
  * @param {number} offset
  */
@@ -187,6 +200,8 @@ export function blockAt(code, offset) {
       index = end + 1;
     } else if (char === '"' || char === "'") {
       for (index++; index < code.length && code[index] !== char && code[index] !== '\n'; index++) if (code[index] === '\\') index++;
+    } else if (startsUnquotedUrl(code, index)) {
+      for (index = code.indexOf('(', index) + 1; index < code.length && code[index] !== ')'; index++) if (code[index] === '\\') index++;
     } else if (char === '{') {
       if (depth++ === 0) start = index + 1;
     } else if (char === '}' && depth && --depth === 0) {
