@@ -44,7 +44,7 @@ import { minifyInWorkers } from './workers.js';
  * @prop {PresetComparison[]} presets
  * @prop {boolean} renderedSame Whether the configuration was found to look the same as the original pages on load, with every file they requested, and every check completed
  * @prop {boolean} renderedSameInChecks Whether the configuration was found to look the same as far as checks were completed, which, on `pagesPartial`, left out screenshots or text
- * @prop {string[]} pagesPartial Pages whose screenshots or text differ between loads, so that the render check couldn’t compare them
+ * @prop {string[]} pagesPartial Pages where the render check compared only screenshots or only text, as the other differs between loads (not where neither could be compared)
  * @prop {string[]} blocked Files pages requested but the render check didn’t get, as symbolic links lead them outside the site
  * @prop {string[]} failed Style sheets, scripts, and fonts that didn’t load in the render check
  * @prop {number} allowShift Pixels elements were allowed to move by in the render check
