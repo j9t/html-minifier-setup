@@ -55,7 +55,7 @@ npx html-minifier --input-dir ./dist --output-dir ./dist
 
 ### Scripts and CI
 
-HTML Minifier Setup is meant to be run, which is why it has no programmatic API. For scripts and CI, use `--json` (which prints the full result) or `-o` (which writes the configuration).
+HTML Minifier Setup is meant to be run, which is why it has no programmatic API. For scripts and CI, use `--json` (which prints the full result) or `-o` (which writes the configuration). In the JSON, `renderedSame` is only `true` if every page was checked on load and every comparison could be completed; `pagesPartial` lists pages where only screenshots or only text could be compared (pages where neither could aren’t listed, but leave `renderedSame` `false`, too). HTML Minifier Setup exits with 0 whenever the run completes, whatever the render check found.
 
 ## How It Works
 
@@ -72,16 +72,16 @@ Where full whitespace collapsing breaks a page, HTML Minifier Setup falls back t
 
 | Check | Catches | Needs |
 | --- | --- | --- |
-| Static | What scripts and style sheets of the page (including linked local or same-origin ones) rely on: comments that frameworks read (e.g., Knockout, Lit, hydration markers), empty elements scripts fill, classes scripts add after `removeUnusedCSS` removed their rules, attributes that style sheets or scripts select on, and CSS that keeps whitespace | Nothing |
+| Static | What scripts and style sheets of the page (including linked local or same-origin ones) rely on: comments that frameworks read (e.g., Knockout, Lit, hydration markers), empty elements scripts fill, classes scripts add after `removeUnusedCSS` removed their rules, attributes that style sheets or scripts select on, CSS that keeps whitespace, and CSS that `minifyCSS` would drop (e.g., in `@scope` blocks) | Nothing |
 | Render | Anything that changes what the page looks like on load, or adds script errors | Chromium, Chrome, or Edge |
 
 In the report, options are _recommended_, _kept_ (as asked), or not used because they _don’t fit_ these pages, are _in effect already_, have _no gain_ by the chosen metric, have _no effect_, or were _skipped_. With `--json`, statuses are `accepted`, `kept`, `rejected`, `in-effect`, `no-gain`, `no-effect`, and `skipped`.
 
 Options _in effect already_ change nothing, but the pages have what they act on, all in the form they produce (e.g., attribute values without quotes, for `removeAttributeQuotes`). As they change nothing, the checks can’t vouch for them; they make up the configuration matching the pages, which is to be checked on pages before minification. Options that remove things (e.g., `removeComments`) leave no such traces, as what’s missing may never have been there.
 
-Options flagged by the static check as a _risk_ don’t fit and aren’t recommended. Options flagged for a _check_ (e.g., whitespace collapsing where CSS keeps whitespace) are recommended unless they render differently—without a render check, they’re rejected. Where the render check can’t tell (e.g., on pages that look different between loads or with options kept), the report says so. _Notes_ don’t reject.
+Options flagged by the static check as a _risk_ don’t fit and aren’t recommended. Options flagged for a _check_ (e.g., whitespace collapsing where CSS keeps whitespace) are recommended unless they render differently—without a render check, they’re rejected. Where the render check can’t tell (e.g., on pages that look different between loads or with options kept), the report says so. Where it can only tell in part (screenshots or text alone, as the other differs between loads), it uses what it could compare, and the report says no differences were found in the checks that could be completed (rather than that the configuration looks the same). _Notes_ don’t reject.
 
-Options that make pages look different are mostly doing what they’re designed to do—collapsing whitespace changes spacing where a layout relies on it—so they don’t fit these pages, without HTML Minifier being at fault. Where an option that isn’t meant to change how pages look does, the report suggests it may be an HTML Minifier bug worth reporting. Where an option only moves elements, the report says by how much, and `--allow-shift` accepts moves that small. The configuration recommended looks the same as the original pages at every viewport checked (but for moves `--allow-shift` accepts).
+Options that make pages look different are mostly doing what they’re designed to do—collapsing whitespace changes spacing where a layout relies on it—so they don’t fit these pages, without HTML Minifier being at fault. Where an option that isn’t meant to change how pages look does, the report suggests it may be an HTML Minifier bug worth reporting. Where an option only moves elements, the report says by how much, and `--allow-shift` accepts moves that small. The configuration recommended looks the same as the original pages on load at every viewport checked (but for moves `--allow-shift` accepts).
 
 ### Limitations
 

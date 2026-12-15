@@ -28,6 +28,8 @@ const resultOf = (final, evaluations = []) => ({
   failed: [],
   allowShift: 0,
   renderedSame: false,
+  renderedSameInChecks: false,
+  pagesPartial: [],
   viewports: [],
   browser: null
 });
@@ -77,7 +79,7 @@ describe('`formatReport`', () => {
   test('Marks the configuration looking the same in green, where colored', () => {
     const result = resultOf(SIZES);
     Object.assign(result, { rendered: true, renderedSame: true });
-    assert.match(formatReport(result, { color: true }), new RegExp(`^• ${ESC}\\[32mRender-checked .*looks the same as the original pages${ESC}\\[0m$`, 'm'));
+    assert.match(formatReport(result, { color: true }), new RegExp(`^• ${ESC}\\[32mRender-checked .*looks the same as the original pages on load${ESC}\\[0m$`, 'm'));
   });
 
   test('Sets headings and the size judged by in bold, where colored', () => {
@@ -120,7 +122,7 @@ describe('`formatReport`', () => {
     result.renderedSame = true;
     const reportServed = formatReport(result);
     assert.doesNotMatch(reportServed, /symbolic links|outside the site/);
-    assert.match(reportServed, /: The recommended configuration looks the same as the original pages\n/);
+    assert.match(reportServed, /: The recommended configuration looks the same as the original pages on load\n/);
   });
 
   test('Names files that didn’t load in the render check, no longer calling pages the same', () => {
@@ -504,7 +506,31 @@ describe('`formatReport` rendering', () => {
   test('Says the recommended configuration looks the same, at which viewports', () => {
     const result = resultOf(SIZES);
     Object.assign(result, { rendered: true, renderedSame: true, viewports: ['1280×800', '390×844'], browser: 'Chrome 157' });
-    assert.match(formatReport(result), /Render-checked in Chrome 157 at 1280×800 and 390×844: The recommended configuration looks the same as the original pages/);
+    assert.match(formatReport(result), /Render-checked in Chrome 157 at 1280×800 and 390×844: The recommended configuration looks the same as the original pages on load/);
+  });
+
+  test('Says no differences were found, not that the configuration looks the same, where checks were partial', () => {
+    const result = resultOf(SIZES);
+    Object.assign(result, { rendered: true, renderedSame: false, renderedSameInChecks: true, pages: ['a.html', 'b.html', 'c.html'], pagesPartial: ['a.html', 'b.html'], viewports: ['1280×800'], browser: 'Chrome 157' });
+    const report = formatReport(result);
+    assert.doesNotMatch(report, /looks the same as the original/);
+    assert.match(report, /Render-checked in Chrome 157 at 1280×800: The recommended configuration showed no differences in the checks that could be completed—on 2 of 3 pages, screenshots or text differ between loads and weren’t compared \(see notes\)/);
+  });
+
+  test('Says no differences were found, not that presets look the same, where pages were only partly checked', () => {
+    const result = resultOf(SIZES);
+    result.pages = ['a.html', 'b.html', 'c.html'];
+    result.presets = [{ name: 'conservative', size: 440, failing: 0, inconclusive: 0, partial: 1, errors: 0, rejected: [] }];
+    const report = formatReport(result, { color: true });
+    assert.match(report, /conservative +440 B +10\.0% larger +no differences found \(screenshots or text not compared on 1 of 3 pages\)/);
+    assert.doesNotMatch(report, new RegExp(`${ESC}\\[32mno differences`));
+  });
+
+  test('Says unused CSS rules are removed by what pages show on load, where recommending that', () => {
+    const result = resultOf(SIZES, [{ name: 'removeUnusedCSS', status: 'accepted' }]);
+    Object.assign(result, { rendered: true, renderedSame: true, viewports: ['1280×800'] });
+    assert.match(formatReport(result), /^• `removeUnusedCSS` removes rules for what the markup doesn’t contain, including states scripts may add after load \(e\.g\., open menus\), which the render check doesn’t see—test those states$/m);
+    assert.doesNotMatch(formatReport(resultOf(SIZES, [{ name: 'removeUnusedCSS', status: 'rejected' }])), /after load/);
   });
 
   test('Explains looking different as how an option works, or as a possible bug', () => {

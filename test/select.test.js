@@ -337,6 +337,74 @@ describe('`customize`', () => {
     assert.deepStrictEqual(withPresets.presets.map((preset) => [preset.failing, preset.inconclusive]), [[0, 1], [0, 1]]);
   });
 
+  test('Doesn’t claim the configuration looks the same where render checks compared only screenshots or text, still using them', async () => {
+    for (const note of ['Looks different between loads at 800×600, so screenshots weren’t compared', 'Text differs between loads at 800×600, so text wasn’t compared']) {
+      const renderer = {
+        /** @param {import('../src/pages.js').Page} page */
+        async compare(page) {
+          return page.id === 'poem.html'
+            ? { equal: true, inconclusive: false, partial: true, reasons: [], notes: [note] }
+            : { equal: true, inconclusive: false, partial: false, reasons: [], notes: [] };
+        },
+        async close() {}
+      };
+      const result = await customize([...pageHome, ...pagePoem], { renderer, presets: false });
+      assert.strictEqual(result.renderedSame, false, note);
+      assert.strictEqual(result.renderedSameInChecks, true, note);
+      assert.deepStrictEqual(result.pagesPartial, ['poem.html'], note);
+      const collapse = evaluation(result, 'collapseWhitespace');
+      assert.strictEqual(collapse.status, 'accepted', note);
+      assert.ok(!collapse.reasons.some((reason) => reason.message === 'Looks the same where checks were needed'), note);
+    }
+  });
+
+  test('Counts pages presets were only partly render-checked on', async () => {
+    const renderer = {
+      /** @param {import('../src/pages.js').Page} page */
+      async compare(page) {
+        return { equal: true, inconclusive: false, partial: page.id === 'poem.html', reasons: [], notes: [] };
+      },
+      async close() {}
+    };
+    const result = await customize([...pageHome, ...pagePoem], { renderer });
+    assert.deepStrictEqual(result.presets.map((preset) => [preset.failing, preset.partial]), [[0, 1], [0, 1]]);
+  });
+
+  test('Doesn’t claim the configuration or presets look the same where the pages minified without options were only partly compared with the originals', async () => {
+    const page = createPage({ id: 'ignore.html', html: '<p>a <!-- htmlmin:ignore -->b<!-- htmlmin:ignore -->\n\n<!-- c --><p>d</p>', resources: {} });
+    const renderer = {
+      /** @param {import('../src/pages.js').Page} reference */
+      async compare(reference) {
+        return { equal: true, inconclusive: false, partial: reference.html.includes('htmlmin:ignore'), reasons: [], notes: [] };
+      },
+      async close() {}
+    };
+    const result = await customize([page], { renderer });
+    assert.strictEqual(result.renderedSame, false);
+    assert.deepStrictEqual(result.pagesPartial, ['ignore.html']);
+    assert.ok(result.presets.every((preset) => preset.partial === 1), JSON.stringify(result.presets));
+  });
+
+  test('Counts partly checked pages that share IDs, as from different roots, each', async () => {
+    const html = '<p>a</p>\n\n<p>b</p>';
+    const twins = [createPage({ id: 'index.html', html, root: '/a', resources: {} }), createPage({ id: 'index.html', html, root: '/b', resources: {} })];
+    const renderer = {
+      async compare() {
+        return { equal: true, inconclusive: false, partial: true, reasons: [], notes: [] };
+      },
+      async close() {}
+    };
+    const result = await customize(twins, { renderer, presets: false });
+    assert.deepStrictEqual(result.pagesPartial, ['index.html', 'index.html']);
+  });
+
+  test('Finds the configuration looking the same only where render checks were complete', async () => {
+    const result = await customize(pageHome, { renderer: fakeRenderer(() => true), presets: false });
+    assert.strictEqual(result.renderedSame, true);
+    assert.strictEqual(result.renderedSameInChecks, true);
+    assert.deepStrictEqual(result.pagesPartial, []);
+  });
+
   test('Takes render checks that fail as inconclusive, naming the page', async () => {
     const renderer = {
       /** @param {import('../src/pages.js').Page} page */
