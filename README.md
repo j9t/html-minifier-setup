@@ -55,7 +55,7 @@ npx html-minifier --input-dir ./dist --output-dir ./dist
 
 ### Scripts and CI
 
-HTML Minifier Setup is meant to be run, which is why it has no programmatic API. For scripts and CI, use `--json` (which prints the full result) or `-o` (which writes the configuration).
+HTML Minifier Setup is meant to be run, which is why it has no programmatic API. For scripts and CI, use `--json` (which prints the full result) or `-o` (which writes the configuration). In the JSON, `renderedSame` is only `true` if every page was checked on load and every comparison could be completed; `pagesPartial` lists pages whose screenshots or text weren’t compared. HTML Minifier Setup exits with 0 whenever the run completes, whatever the render check found.
 
 ## How It Works
 
