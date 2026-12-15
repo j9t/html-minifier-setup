@@ -565,7 +565,8 @@ export async function customize(pagesGiven, settings = {}) {
     const verdicts = renderer ? await Promise.all(minified.map(async ({ page, html }) => {
       const verdict = await compare(page, html);
       for (const note of verdict.notes) notes.add(`${page.id}: ${note}`);
-      return verdict;
+      // Partial, too, where the output without options was compared with the original only partly
+      return referencesPartial.has(page) ? { ...verdict, partial: true } : verdict;
     })) : null;
     onProgress({ phase: 'presets', detail: name, current: ++presetsDone, total: presetsCompared.length });
     const failing = verdicts?.filter((verdict) => !verdict.equal && !verdict.inconclusive) ?? [];

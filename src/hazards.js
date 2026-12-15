@@ -176,7 +176,8 @@ function keepingWhitespace(declaration) {
  * @param {number} index
  */
 function startsUnquotedUrl(code, index) {
-  if (/[\w-]/.test(code[index - 1] ?? '')) return false;
+  // Not where `url` ends a longer identifier, which may include non-ASCII characters
+  if (/[\w\u0080-\uFFFF-]/.test(code[index - 1] ?? '')) return false;
   RE_URL_UNQUOTED.lastIndex = index;
   return RE_URL_UNQUOTED.test(code);
 }

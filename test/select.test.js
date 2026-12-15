@@ -370,7 +370,7 @@ describe('`customize`', () => {
     assert.deepStrictEqual(result.presets.map((preset) => [preset.failing, preset.partial]), [[0, 1], [0, 1]]);
   });
 
-  test('Doesn’t claim the configuration looks the same where the pages minified without options were only partly compared with the originals', async () => {
+  test('Doesn’t claim the configuration or presets look the same where the pages minified without options were only partly compared with the originals', async () => {
     const page = createPage({ id: 'ignore.html', html: '<p>a <!-- htmlmin:ignore -->b<!-- htmlmin:ignore -->\n\n<!-- c --><p>d</p>', resources: {} });
     const renderer = {
       /** @param {import('../src/pages.js').Page} reference */
@@ -379,9 +379,10 @@ describe('`customize`', () => {
       },
       async close() {}
     };
-    const result = await customize([page], { renderer, presets: false });
+    const result = await customize([page], { renderer });
     assert.strictEqual(result.renderedSame, false);
     assert.deepStrictEqual(result.pagesPartial, ['ignore.html']);
+    assert.ok(result.presets.every((preset) => preset.partial === 1), JSON.stringify(result.presets));
   });
 
   test('Counts partly checked pages that share IDs, as from different roots, each', async () => {
