@@ -461,7 +461,7 @@ export function findHazards(name, context, before, after) {
     }
   }
 
-  // @@ Narrow or drop once HTML Minifier keeps CSS Lightning CSS can’t fully read (e.g., `@scope`)
+  // @@ Drop once HTML Minifier >5.5.3 is required, which keeps CSS Lightning CSS can’t fully read
   if (name === 'minifyCSS') {
     /** @param {string} html */
     const styles = (html) => elementsOf(html).flatMap((element) => [
