@@ -10,11 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 * Stopped crashing (“Response has been disposed”) where pages close while files from other origins are still loading
 * Stopped treating files from other origins as failed for all loads where the page first requesting them closed before they arrived
-* Recognized IDs and classes with non-ASCII characters, and attribute names with escapes, in selectors that scripts use
+* Recognized IDs and classes with non-ASCII characters, and attribute names with escapes, in scripts
 
 ### Added
 
-* Added support for HTML Minifier’s `mergeRemovingIDs`, bringing in `mergeStyles` or `mergeScripts` where these only save something along with it, and rejecting it where scripts name, or style sheets select on, IDs it removes
+* Added support for HTML Minifier’s `mergeRemovingIDs`, bringing in `mergeStyles` or `mergeScripts` where these only save something along with it, and rejecting it where style sheets select on, or scripts name, IDs it removes (style sheets and scripts that can’t be read are noted)
 
 ### Changed
 

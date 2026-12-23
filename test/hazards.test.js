@@ -30,8 +30,8 @@ describe('`analyzePage`', () => {
   });
 
   test('Collects attribute references that scripts write with escapes', async () => {
-    const context = await analyze('<script>q("style[\\u0069d]"); q("[\\\\74 ype=text]"); q("[data-x]")</script>');
-    assert.deepStrictEqual([...context.attributeRefs].sort(), ['data-x', 'id', 'type']);
+    const context = await analyze('<script>q("style[\\u0069d]"); q("[\\\\74 ype=text]"); q("[data-x]"); el.hasAttribute("m\\u0065dia")</script>');
+    assert.deepStrictEqual([...context.attributeRefs].sort(), ['data-x', 'id', 'media', 'type']);
   });
 
   test('Collects names with non-ASCII characters from selectors and markup in scripts', async () => {
@@ -258,6 +258,14 @@ describe('`findHazards`', () => {
       assert.match(hazards[0]?.message ?? '', /`b-css`/);
       assert.doesNotMatch(hazards[0]?.message ?? '', /a-css/);
     }
+  });
+
+  test('Notes IDs removed from merged elements where linked or imported style sheets cannot be read', async () => {
+    const before = '<style id="a-css">a{}</style><style id="b-css">b{}</style>';
+    const context = await analyze('<link rel=stylesheet href=https://cdn.example/a.css><link rel=stylesheet href=main.css>', { 'main.css': '@import "gone.css";' });
+    const hazards = findHazards('mergeRemovingIDs', context, before, '<style>a{}b{}</style>');
+    assert.deepStrictEqual(hazards, [{ level: 'note', message: 'Removes IDs that unread style sheets may select on (/gone.css, https://cdn.example/a.css)' }]);
+    assert.deepStrictEqual(findHazards('mergeRemovingIDs', context, before, before.replace('a{}', 'a{color:red}')), []);
   });
 
   test('Flags IDs removed from merged elements that scripts name with escapes', async () => {

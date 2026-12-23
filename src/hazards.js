@@ -1,4 +1,4 @@
-// What a page’s own scripts and style sheets rely on that an option may change—found by comparing
+// What a page’s own style sheets and scripts rely on that an option may change—found by comparing
 // output with and without the option, and matching what changed against what the page references
 
 import { transform, transformStyleAttribute } from 'lightningcss';
@@ -15,6 +15,7 @@ import { parse } from 'parse5';
  * @prop {Set<string>} scriptStrings Words in string literals of scripts and event handlers
  * @prop {string} scriptText
  * @prop {string[]} scriptsUnread Script URLs that couldn’t be read
+ * @prop {string[]} stylesUnread Style sheet URLs that couldn’t be read, including imported ones
  * @prop {Set<string>} attributeRefs Attribute names that style sheets select on or scripts query
  * @prop {Set<string>} idRefs IDs that style sheets select on
  * @prop {(CssRule & {text: string})[]} whitespaceRules Rules that keep whitespace, outside `pre` and `textarea`
@@ -330,7 +331,7 @@ function rulesMatching(rules, elements) {
 }
 
 /**
- * Collects what a page’s scripts and style sheets reference
+ * Collects what a page’s style sheets and scripts reference
  * @param {import('./pages.js').Page} page
  * @returns {Promise<PageContext>}
  */
@@ -339,6 +340,8 @@ export async function analyzePage(page) {
   const scripts = [];
   /** @type {string[]} */
   const scriptsUnread = [];
+  /** @type {Set<string>} */
+  const stylesUnread = new Set();
   /** @type {CssRule[]} */
   const rules = [];
   /** @type {Set<string>} */
@@ -371,8 +374,13 @@ export async function analyzePage(page) {
       }
       if (imported.has(target)) continue;
       imported.add(target);
-      pending.push(page.load(target).then((sheet) => { if (sheet) addStyles(sheet.text, sheet.ref); }));
+      loadStyles(target);
     }
+  };
+
+  /** @param {string} ref */
+  const loadStyles = (ref) => {
+    pending.push(page.load(ref).then((sheet) => { sheet ? addStyles(sheet.text, sheet.ref) : stylesUnread.add(ref); }));
   };
 
   for (const element of elementsOf(page.html)) {
@@ -400,7 +408,7 @@ export async function analyzePage(page) {
       addStyles(textOf(element), null);
     } else if (element.tagName === 'link' && /(?:^|\s)stylesheet(?:\s|$)/i.test(attr(element, 'rel') ?? '')) {
       const href = attr(element, 'href');
-      if (href) pending.push(page.load(href).then((sheet) => { if (sheet) addStyles(sheet.text, sheet.ref); }));
+      if (href) loadStyles(href);
     }
   }
   // Imports add to what is pending while it settles
@@ -424,7 +432,7 @@ export async function analyzePage(page) {
       }
     }
   }
-  for (const match of scriptText.matchAll(RE_ATTRIBUTE_CALL)) attributeRefs.add((match[1] ?? '').toLowerCase());
+  for (const match of unescapeJs(scriptText).matchAll(RE_ATTRIBUTE_CALL)) attributeRefs.add((match[1] ?? '').toLowerCase());
 
   /** @type {(CssRule & {text: string})[]} */
   const whitespaceRules = [];
@@ -434,7 +442,7 @@ export async function analyzePage(page) {
     whitespaceRules.push({ ...rule, text: `${clip(rule.selector, 40)} { ${kept} }` });
   }
 
-  return { scriptStrings, scriptText, scriptsUnread: scriptsUnread.sort(), attributeRefs, idRefs, whitespaceRules };
+  return { scriptStrings, scriptText, scriptsUnread: scriptsUnread.sort(), stylesUnread: [...stylesUnread].sort(), attributeRefs, idRefs, whitespaceRules };
 }
 
 /**
@@ -547,6 +555,9 @@ export function findHazards(name, context, before, after) {
     }
     if (gone.length && context.scriptsUnread.length) {
       hazards.push({ level: 'note', message: `Removes IDs that unread scripts may look up (${clip(context.scriptsUnread.join(', '))})` });
+    }
+    if (gone.length && context.stylesUnread.length) {
+      hazards.push({ level: 'note', message: `Removes IDs that unread style sheets may select on (${clip(context.stylesUnread.join(', '))})` });
     }
   }
 

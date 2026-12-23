@@ -35,7 +35,7 @@ import { differencesOutside, looksSame } from './screenshots.js';
 /** @typedef {{width: number, height: number}} Viewport */
 /** @typedef {{path: string, x: number, y: number, width: number, height: number}} Box */
 /** @typedef {{shot: Buffer, text: string, errors: string[], blocked: string[], failed: string[], boxes: Box[]}} Capture */
-/** @typedef {{status: number, headers: Record<string, string>, body: Buffer, cookies: import('playwright').Cookie[]} | null} Stored `cookies`: those set while fetching, including by redirects */
+/** @typedef {{status: number, headers: Record<string, string>, body: Buffer, cookiesSent: import('playwright').Cookie[], cookiesSet: import('playwright').Cookie[]} | null} Stored `cookiesSet`: including by redirects */
 
 // @@ Probe a higher or core-based default, weighing speed against memory and inconclusive renders
 export const CONCURRENCY_DEFAULT = 4;
@@ -330,7 +330,21 @@ export function createLimit(limit) {
 }
 
 /** @param {import('playwright').Cookie} cookie */
-const describeCookie = ({ name, value, domain, path: pathCookie, expires }) => JSON.stringify([name, value, domain, pathCookie, expires]);
+const describeCookie = ({ name, value, domain, path: pathCookie }) => JSON.stringify([name, value, domain, pathCookie]);
+
+/**
+ * Whether two sets of cookies are the same for the given hosts
+ * @param {import('playwright').Cookie[]} first
+ * @param {import('playwright').Cookie[]} second
+ * @param {string[]} hosts
+ */
+function sameCookies(first, second, hosts) {
+  const [a, b] = [first, second].map((cookies) => cookies.filter(({ domain }) => {
+    const base = domain.replace(/^\./, '');
+    return hosts.some((host) => host === base || host.endsWith(`.${base}`));
+  }).map(describeCookie).sort().join());
+  return a === b;
+}
 
 /**
  * A renderer using the first browser that starts, or, where none does, why not
@@ -407,7 +421,8 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
         status: response.status(),
         headers: Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !HEADERS_TRANSFER.has(name))),
         body: await response.body(),
-        cookies: (await requests.storageState()).cookies.filter((cookie) => !sent.has(describeCookie(cookie)))
+        cookiesSent: cookies,
+        cookiesSet: (await requests.storageState()).cookies.filter((cookie) => !sent.has(describeCookie(cookie)))
       };
     } finally {
       fetching.delete(opening);
@@ -468,7 +483,7 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
             const origin = await request.headerValue('origin');
             const key = origin ? `${origin} ${request.url()}` : request.url();
             // Read before anything is stored, as this fails where the page has closed
-            const cookies = stored.has(key) ? [] : await context.cookies();
+            const cookies = await context.cookies();
             let pending = stored.get(key);
             if (!pending) {
               pending = fetchFile(request, cookies).catch(() => null);
@@ -476,9 +491,11 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
             }
             const response = await pending;
             if (!response) return await route.abort('failed');
-            const { cookies: cookiesSet, ...answer } = response;
-            // As the browser only sees the last response, not redirects
-            if (cookiesSet.length) await context.addCookies(cookiesSet).catch(() => {});
+            const { cookiesSent, cookiesSet, ...answer } = response;
+            // As the browser only sees the last response, not redirects, but not where the load has
+            // other cookies than the one the file was fetched for, and so may have another session
+            const hosts = [new URL(request.url()).hostname, ...cookiesSet.map(({ domain }) => domain.replace(/^\./, ''))];
+            if (cookiesSet.length && sameCookies(cookies, cookiesSent, hosts)) await context.addCookies(cookiesSet).catch(() => {});
             await route.fulfill(answer);
           } catch {
             // The page may have closed in the meantime

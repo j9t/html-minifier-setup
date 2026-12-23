@@ -460,6 +460,35 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
     }
   });
 
+  test('Keeps cookies from redirects from replacing those a load has', async () => {
+    /** @type {Record<string, string | undefined>} */
+    const cookies = {};
+    const server = http.createServer((request, response) => {
+      cookies[request.url ?? ''] = request.headers.cookie;
+      if (request.url === '/moved.css') {
+        response.writeHead(302, { 'location': '/target.css', 'set-cookie': 'session=1; Path=/' }).end();
+      } else {
+        response.writeHead(200, { 'content-type': 'text/css', ...request.url === '/own.css' ? { 'set-cookie': 'session=2; Path=/' } : {} }).end('p { color: red }');
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      /** @param {string} name */
+      const link = (name) => `<link rel=stylesheet href=http://127.0.0.1:${port}/${name}.css>`;
+      // One after the other, as scripts wait for style sheets
+      const pages = { 'plain': ['moved', 'after-moved'], 'session': ['own', 'moved', 'after-own'] };
+      for (const [name, files] of Object.entries(pages)) {
+        const html = `<!doctype html>${files.map((file) => `<script>document.write('${link(file)}')</script>`).join('')}<p>a</p>`;
+        await r.compare(createPage({ id: `${name}.html`, html }), `${html}<!-- changed -->`);
+      }
+      assert.strictEqual(cookies['/after-moved.css'], 'session=1');
+      assert.strictEqual(cookies['/after-own.css'], 'session=2');
+    } finally {
+      server.close();
+    }
+  });
+
   test('Fetches files from other origins for later loads, too, where the page first requesting them closes before they arrive', async () => {
     let requests = 0;
     const server = http.createServer((request, response) => {
