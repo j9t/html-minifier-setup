@@ -99,7 +99,7 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
     assert.match(verdict.reasons.join(), /script error/i);
   });
 
-  test('Doesn’t compare text that differs between loads of the original', async () => {
+  test('Does not compare text that differs between loads of the original', async () => {
     const page = createPage({ id: 'd.html', html: '<!doctype html><p style="color: transparent">x</p><script>document.querySelector("p").textContent = Math.random()</script>' });
     const verdict = await r.compare(page, page.html);
     assert.strictEqual(verdict.equal, true);
@@ -107,7 +107,7 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
     assert.match(verdict.notes.join(), /Text differs between loads/);
   });
 
-  test('Doesn’t compare screenshots that differ between loads of the original, finding the comparison partial', async () => {
+  test('Does not compare screenshots that differ between loads of the original, finding the comparison partial', async () => {
     const page = createPage({ id: 'd2.html', html: '<!doctype html><p>x</p><script>document.body.style.background = `hsl(${Math.random() * 360} 50% 50%)`</script>' });
     const verdict = await r.compare(page, page.html);
     assert.strictEqual(verdict.equal, true);
@@ -425,7 +425,7 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
     }
   });
 
-  test('Doesn’t fetch files from other origins after closing', async (t) => {
+  test('Does not fetch files from other origins after closing', async (t) => {
     let requests = 0;
     const server = http.createServer((request, response) => {
       requests++;

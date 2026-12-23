@@ -93,7 +93,7 @@ describe('`customize`', () => {
     assert.ok(!('removeUnusedCSS' in result.options));
   });
 
-  test('Doesn’t reject options for what kept options change in rendering', async () => {
+  test('Does not reject options for what kept options change in rendering', async () => {
     // Only removing comments looks different
     const renderer = fakeRenderer((html) => html.includes('<!--'));
     const result = await customize(pageHome, { keep: ['removeComments'], renderer, presets: false });
@@ -123,7 +123,7 @@ describe('`customize`', () => {
     assert.strictEqual(collapse.variant, 'preserveLineBreaks');
   });
 
-  test('Doesn’t evaluate options whose requirement is rejected or skipped', async () => {
+  test('Does not evaluate options whose requirement is rejected or skipped', async () => {
     const result = await customize(pageHome, { skip: ['minifyCSS'] });
     const unused = evaluation(result, 'removeUnusedCSS');
     assert.strictEqual(unused.status, 'skipped');
@@ -320,7 +320,7 @@ describe('`customize`', () => {
     assert.strictEqual(both.baseline.raw, onlyA.baseline.raw + onlyB.baseline.raw);
   });
 
-  test('Doesn’t claim the configuration looks the same where render checks were inconclusive', async () => {
+  test('Does not claim the configuration looks the same where render checks were inconclusive', async () => {
     const renderer = {
       async compare() {
         return { equal: false, inconclusive: true, reasons: [], notes: ['Looks and reads different between loads'] };
@@ -337,7 +337,7 @@ describe('`customize`', () => {
     assert.deepStrictEqual(withPresets.presets.map((preset) => [preset.failing, preset.inconclusive]), [[0, 1], [0, 1]]);
   });
 
-  test('Doesn’t claim the configuration looks the same where render checks compared only screenshots or text, still using them', async () => {
+  test('Does not claim the configuration looks the same where render checks compared only screenshots or text, still using them', async () => {
     for (const note of ['Looks different between loads at 800×600, so screenshots weren’t compared', 'Text differs between loads at 800×600, so text wasn’t compared']) {
       const renderer = {
         /** @param {import('../src/pages.js').Page} page */
@@ -370,7 +370,7 @@ describe('`customize`', () => {
     assert.deepStrictEqual(result.presets.map((preset) => [preset.failing, preset.partial]), [[0, 1], [0, 1]]);
   });
 
-  test('Doesn’t claim the configuration or presets look the same where the pages minified without options were only partly compared with the originals', async () => {
+  test('Does not claim the configuration or presets look the same where the pages minified without options were only partly compared with the originals', async () => {
     const page = createPage({ id: 'ignore.html', html: '<p>a <!-- htmlmin:ignore -->b<!-- htmlmin:ignore -->\n\n<!-- c --><p>d</p>', resources: {} });
     const renderer = {
       /** @param {import('../src/pages.js').Page} reference */

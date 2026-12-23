@@ -106,7 +106,7 @@ describe('`formatReport`', () => {
     assert.match(little, /look minified already/);
   });
 
-  test('Doesn’t take options without effect for minification', () => {
+  test('Does not take options without effect for minification', () => {
     const plain = formatReport(resultOf(SIZES, [{ name: 'collapseWhitespace', status: 'accepted', savings: 40 }, { status: 'no-effect' }, { status: 'no-effect' }, { status: 'no-effect' }]));
     assert.doesNotMatch(plain, /minified already/);
   });
