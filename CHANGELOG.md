@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
-* Added support for HTML Minifier’s `mergeRemovingIDs`, bringing in `mergeStyles` or `mergeScripts` where these only save something along with it, and rejecting it where scripts name IDs it removes
+* Added support for HTML Minifier’s `mergeRemovingIDs`, bringing in `mergeStyles` or `mergeScripts` where these only save something along with it, and rejecting it where scripts name, or style sheets select on, IDs it removes
 
 ### Changed
 

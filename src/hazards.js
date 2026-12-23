@@ -16,6 +16,7 @@ import { parse } from 'parse5';
  * @prop {string} scriptText
  * @prop {string[]} scriptsUnread Script URLs that couldn’t be read
  * @prop {Set<string>} attributeRefs Attribute names that style sheets select on or scripts query
+ * @prop {Set<string>} idRefs IDs that style sheets select on
  * @prop {(CssRule & {text: string})[]} whitespaceRules Rules that keep whitespace, outside `pre` and `textarea`
  */
 
@@ -340,6 +341,8 @@ export async function analyzePage(page) {
   const rules = [];
   /** @type {Set<string>} */
   const attributeRefs = new Set();
+  /** @type {Set<string>} */
+  const idRefs = new Set();
   /** @type {Promise<void>[]} */
   const pending = [];
   /** @type {Set<string>} */
@@ -353,7 +356,10 @@ export async function analyzePage(page) {
   const addStyles = (css, base) => {
     const styles = readStyles(css);
     rules.push(...styles.rules);
-    for (const name of namesOf(styles.rules)) if (name.startsWith('[')) attributeRefs.add(name.slice(1).toLowerCase());
+    for (const name of namesOf(styles.rules)) {
+      if (name.startsWith('[')) attributeRefs.add(name.slice(1).toLowerCase());
+      if (name.startsWith('#')) idRefs.add(name.slice(1));
+    }
     for (const ref of styles.imports) {
       let target;
       try {
@@ -403,8 +409,10 @@ export async function analyzePage(page) {
   const scriptStrings = new Set();
   for (const literal of scriptText.matchAll(RE_STRING_LITERAL)) {
     const content = literal[2] ?? '';
-    // Words, and what whitespace separates, for names like `md:open`
-    for (const word of [...content.match(RE_WORD) ?? [], ...content.split(RE_WHITESPACE_ASCII)]) if (word) scriptStrings.add(word);
+    // Words, and what whitespace separates, for names like `md:open`, as written and decoded
+    for (const text of new Set([content, unescapeJs(content)])) {
+      for (const word of [...text.match(RE_WORD) ?? [], ...text.split(RE_WHITESPACE_ASCII)]) if (word) scriptStrings.add(word);
+    }
     // Names in selectors, as in `querySelector('.md\\:open')`, decoded as in style sheets
     if (content.includes('\\')) {
       for (const name of namesOf(readStyles(`${unescapeJs(content)}{}`).rules)) if (!name.startsWith('[')) scriptStrings.add(name.slice(1));
@@ -421,7 +429,7 @@ export async function analyzePage(page) {
     whitespaceRules.push({ ...rule, text: `${clip(rule.selector, 40)} { ${kept} }` });
   }
 
-  return { scriptStrings, scriptText, scriptsUnread: scriptsUnread.sort(), attributeRefs, whitespaceRules };
+  return { scriptStrings, scriptText, scriptsUnread: scriptsUnread.sort(), attributeRefs, idRefs, whitespaceRules };
 }
 
 /**
@@ -521,11 +529,13 @@ export function findHazards(name, context, before, after) {
 
   if (name === 'mergeRemovingIDs') {
     /** @param {string} html */
-    const ids = (html) => elementsOf(html).flatMap((element) => element.tagName === 'script' || element.tagName === 'style' ? attr(element, 'id') || [] : []);
+    const ids = (html) => elementsOf(html).flatMap((element) => element.tagName === 'script' || element.tagName === 'style' ? attr(element, 'id') ?? [] : []);
     const gone = removed(ids(before), ids(after));
-    const named = gone.filter((id) => context.scriptStrings.has(id));
-    if (named.length) {
-      hazards.push({ level: 'risk', message: `Removes the ID${named.length === 1 ? '' : 's'} ${named.slice(0, MAX_PER_KIND).map((id) => `\`${id}\``).join(', ')}, which scripts name and may look up` });
+    for (const [refs, use] of /** @type {const} */ ([[context.scriptStrings, 'scripts name and may look up'], [context.idRefs, 'style sheets select on']])) {
+      const named = gone.filter((id) => refs.has(id));
+      if (named.length) {
+        hazards.push({ level: 'risk', message: `Removes the ID${named.length === 1 ? '' : 's'} ${named.slice(0, MAX_PER_KIND).map((id) => `\`${id}\``).join(', ')}, which ${use}` });
+      }
     }
     if (gone.length && context.attributeRefs.has('id')) {
       hazards.push({ level: 'risk', message: 'Removes `id` attributes, which style sheets or scripts select on' });

@@ -374,6 +374,29 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
     }
   });
 
+  test('Sends cookies of other origins within a load, but not to other loads', async () => {
+    /** @type {Record<string, string | undefined>} */
+    const cookies = {};
+    const server = http.createServer((request, response) => {
+      cookies[request.url ?? ''] = request.headers.cookie;
+      response.writeHead(200, { 'content-type': 'text/css', ...request.url === '/first.css' ? { 'set-cookie': 'session=1; Path=/' } : {} }).end('p { color: red }');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      /** @param {string} name */
+      const link = (name) => `<link rel=stylesheet href=http://127.0.0.1:${port}/${name}.css>`;
+      // One after the other, as scripts wait for style sheets
+      const first = `<!doctype html>${link('first')}<script>document.write('${link('same')}')</script><p>a</p>`;
+      await r.compare(createPage({ id: 'first.html', html: first }), `${first}<!-- changed -->`);
+      const other = `<!doctype html>${link('other')}<p>a</p>`;
+      await r.compare(createPage({ id: 'other.html', html: other }), `${other}<!-- changed -->`);
+      assert.deepStrictEqual(cookies, { '/first.css': undefined, '/same.css': 'session=1', '/other.css': undefined });
+    } finally {
+      server.close();
+    }
+  });
+
   test('Fetches files from other origins for later loads, too, where the page first requesting them closes before they arrive', async () => {
     let requests = 0;
     const server = http.createServer((request, response) => {

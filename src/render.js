@@ -364,11 +364,10 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
   if (!browser || !serverBrowser) {
     return { renderer: null, reason: `No browser found (${browsers.map(({ name }) => name).join(', ')})—\`npx playwright install chromium\` downloads Chromium`, missing: true };
   }
+  const playwrightLoaded = playwright;
   const browserOpen = browser;
   const serverOpen = serverBrowser;
   const answered = createGuard(timeout);
-  // Not a page’s context, as responses end with it, while files are for all loads
-  const requests = await playwright.request.newContext();
 
   /** @type {Map<string | null, ReturnType<typeof serve>>} */
   const servers = new Map();
@@ -381,6 +380,33 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
   // Files from elsewhere (e.g., CDNs), fetched once, for all loads to get the same
   /** @type {Map<string, Promise<Stored>>} */
   const stored = new Map();
+  // Open while they fetch, for closing to end them
+  /** @type {Set<import('playwright').APIRequestContext>} */
+  const fetching = new Set();
+
+  /**
+   * Fetches a file on its own rather than in the context of the page requesting it, as responses
+   * end with their context, while files are for all loads
+   * @param {import('playwright').Request} request
+   * @param {import('playwright').Cookie[]} cookies Of the page requesting it
+   * @returns {Promise<Stored>}
+   */
+  async function fetchFile(request, cookies) {
+    const requests = await playwrightLoaded.request.newContext({ storageState: { cookies, origins: [] } });
+    fetching.add(requests);
+    try {
+      const response = await requests.fetch(request, { timeout });
+      return {
+        status: response.status(),
+        headers: Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !HEADERS_TRANSFER.has(name))),
+        body: await response.body()
+      };
+    } finally {
+      fetching.delete(requests);
+      // Frees the response, too
+      await requests.dispose().catch(() => {});
+    }
+  }
 
   /** @param {import('./pages.js').Page} page */
   async function urlOf(page) {
@@ -433,13 +459,11 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
             // By origin, too, as answers may depend on it (e.g., CORS headers)
             const origin = await request.headerValue('origin');
             const key = origin ? `${origin} ${request.url()}` : request.url();
+            // Read before anything is stored, as this fails where the page has closed
+            const cookies = stored.has(key) ? [] : await context.cookies();
             let pending = stored.get(key);
             if (!pending) {
-              pending = requests.fetch(request, { timeout }).then(async (response) => ({
-                status: response.status(),
-                headers: Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !HEADERS_TRANSFER.has(name))),
-                body: await response.body()
-              })).catch(() => null);
+              pending = fetchFile(request, cookies).catch(() => null);
               stored.set(key, pending);
             }
             const response = await pending;
@@ -605,8 +629,11 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
         } catch {
           await serverOpen.kill();
         } finally {
-          await requests.dispose();
-          await Promise.all([...servers.values()].map(async (server) => (await server).close()));
+          // Each regardless of whether others fail
+          await Promise.allSettled([
+            ...[...fetching].map((requests) => requests.dispose()),
+            ...[...servers.values()].map(async (server) => (await server).close())
+          ]);
         }
       }
     }

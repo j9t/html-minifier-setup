@@ -233,6 +233,28 @@ describe('`findHazards`', () => {
     assert.deepStrictEqual(findHazards('mergeRemovingIDs', await analyze('<script>document.getElementById("main")</script>'), before, after), []);
   });
 
+  test('Flags empty IDs removed from merged elements where `id` attributes are selected on', async () => {
+    const context = await analyze('<script>document.querySelectorAll("style[id]")</script>');
+    assert.strictEqual(levels(findHazards('mergeRemovingIDs', context, '<style id="">a{}</style><style id="">b{}</style>', '<style>a{}b{}</style>'), 'risk').length, 1);
+  });
+
+  test('Flags IDs removed from merged elements that style sheets select on, including linked and imported ones', async () => {
+    const before = '<style id="a-css">a{}</style><style id="b-css">b{}</style>';
+    const after = '<style>a{}b{}</style>';
+    const resources = { 'main.css': '@import "more.css";', '/more.css': '#b-css ~ p { color: red }' };
+    for (const context of [await analyze('<style>#b-css ~ p { color: red }</style>'), await analyze('<link rel=stylesheet href=main.css>', resources)]) {
+      const hazards = levels(findHazards('mergeRemovingIDs', context, before, after), 'risk');
+      assert.strictEqual(hazards.length, 1);
+      assert.match(hazards[0]?.message ?? '', /`b-css`/);
+      assert.doesNotMatch(hazards[0]?.message ?? '', /a-css/);
+    }
+  });
+
+  test('Flags IDs removed from merged elements that scripts name with escapes', async () => {
+    const context = await analyze('<script>document.getElementById("\\u0062-css")</script>');
+    assert.match(levels(findHazards('mergeRemovingIDs', context, '<style id="b-css">b{}</style>', '<style>b{}</style>'), 'risk')[0]?.message ?? '', /`b-css`/);
+  });
+
   test('Flags scripts merged by removing IDs where scripts use `document.currentScript`, but not style sheets', async () => {
     const context = await analyze('<script>document.currentScript.remove()</script>');
     assert.strictEqual(levels(findHazards('mergeRemovingIDs', context, '<script id=a>a()</script><script id=b>b()</script>', '<script>a();b()</script>'), 'check').length, 1);
