@@ -489,6 +489,55 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
     }
   });
 
+  test('Keeps cookies set while a redirected file loads, along with others the redirect sets', async () => {
+    /** @type {Record<string, string | undefined>} */
+    const cookies = {};
+    const server = http.createServer((request, response) => {
+      cookies[request.url ?? ''] = request.headers.cookie;
+      if (request.url === '/moved.css') {
+        setTimeout(() => response.writeHead(302, { 'location': '/target.css', 'set-cookie': ['session=1; Path=/', 'other=1; Path=/'] }).end(), 800);
+      } else {
+        response.writeHead(200, { 'content-type': 'text/css', ...request.url === '/own.css' ? { 'set-cookie': 'session=2; Path=/' } : {} }).end('p { color: red }');
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      /** @param {string} name */
+      const link = (name) => `<link rel=stylesheet href=http://127.0.0.1:${port}/${name}.css>`;
+      const html = `<!doctype html>${link('moved')}${link('own')}<script>document.write('${link('after')}')</script><p>a</p>`;
+      await r.compare(createPage({ id: 'pending.html', html }), `${html}<!-- changed -->`);
+      assert.deepStrictEqual(cookies['/after.css']?.split('; ').sort(), ['other=1', 'session=2']);
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Keeps cookies that redirects renew', async () => {
+    /** @type {Record<string, string | undefined>} */
+    const cookies = {};
+    const server = http.createServer((request, response) => {
+      cookies[request.url ?? ''] = request.headers.cookie;
+      if (request.url === '/moved.css') {
+        response.writeHead(302, { 'location': '/target.css', 'set-cookie': 'session=1; Path=/; Max-Age=1000' }).end();
+      } else {
+        const headers = { 'content-type': 'text/css', ...request.url === '/own.css' ? { 'set-cookie': 'session=1; Path=/; Max-Age=2' } : {} };
+        setTimeout(() => response.writeHead(200, headers).end('p { color: red }'), request.url === '/slow.css' ? 2500 : 0);
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      // One after the other, as scripts wait for style sheets
+      const html = `<!doctype html>${['own', 'moved', 'slow', 'after'].map((name) => `<script>document.write('<link rel=stylesheet href=http://127.0.0.1:${port}/${name}.css>')</script>`).join('')}<p>a</p>`;
+      await r.compare(createPage({ id: 'renewed.html', html }), `${html}<!-- changed -->`);
+      assert.strictEqual(cookies['/moved.css'], 'session=1');
+      assert.strictEqual(cookies['/after.css'], 'session=1');
+    } finally {
+      server.close();
+    }
+  });
+
   test('Fetches files from other origins for later loads, too, where the page first requesting them closes before they arrive', async () => {
     let requests = 0;
     const server = http.createServer((request, response) => {

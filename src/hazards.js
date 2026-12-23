@@ -544,10 +544,10 @@ export function findHazards(name, context, before, after) {
     /** @param {string} html */
     const ids = (html) => elementsOf(html).flatMap((element) => element.tagName === 'script' || element.tagName === 'style' ? attr(element, 'id') ?? [] : []);
     const gone = removed(ids(before), ids(after));
-    // Selectors match IDs regardless of case in quirks mode
+    // Selectors match IDs regardless of the case of ASCII letters in quirks mode
     const quirks = String(parse(before).mode) === 'quirks';
     /** @param {string} id */
-    const fold = (id) => quirks ? id.toLowerCase() : id;
+    const fold = (id) => quirks ? id.replace(/[A-Z]+/g, (letters) => letters.toLowerCase()) : id;
     for (const [refs, use] of /** @type {const} */ ([[context.scriptStrings, 'scripts name and may look up'], [context.idRefs, 'style sheets select on']])) {
       const known = new Set([...refs].map(fold));
       const named = gone.filter((id) => known.has(fold(id)));

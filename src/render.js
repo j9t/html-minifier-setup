@@ -333,6 +333,25 @@ export function createLimit(limit) {
 const describeCookie = ({ name, value, domain, path: pathCookie }) => JSON.stringify([name, value, domain, pathCookie]);
 
 /**
+ * Cookies added or changed, including those only renewed
+ * @param {import('playwright').Cookie[]} before
+ * @param {import('playwright').Cookie[]} after
+ */
+function changedCookies(before, after) {
+  /** @param {import('playwright').Cookie} cookie */
+  const describe = (cookie) => `${describeCookie(cookie)} ${cookie.expires}`;
+  const known = new Set(before.map(describe));
+  return after.filter((cookie) => !known.has(describe(cookie)));
+}
+
+/**
+ * The value of the cookie that the given one would replace, if any
+ * @param {import('playwright').Cookie[]} cookies
+ * @param {import('playwright').Cookie} cookie
+ */
+const valueReplaced = (cookies, { name, domain, path: pathCookie }) => cookies.find((item) => item.name === name && item.domain === domain && item.path === pathCookie)?.value;
+
+/**
  * Whether two sets of cookies are the same for the given hosts
  * @param {import('playwright').Cookie[]} first
  * @param {import('playwright').Cookie[]} second
@@ -416,13 +435,12 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
       const requests = await opening;
       if (closing) return null;
       const response = await requests.fetch(request, { timeout });
-      const sent = new Set(cookies.map(describeCookie));
       return {
         status: response.status(),
         headers: Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !HEADERS_TRANSFER.has(name))),
         body: await response.body(),
         cookiesSent: cookies,
-        cookiesSet: (await requests.storageState()).cookies.filter((cookie) => !sent.has(describeCookie(cookie)))
+        cookiesSet: changedCookies(cookies, (await requests.storageState()).cookies)
       };
     } finally {
       fetching.delete(opening);
@@ -495,7 +513,12 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
             // As the browser only sees the last response, not redirects, but not where the load has
             // other cookies than the one the file was fetched for, and so may have another session
             const hosts = [new URL(request.url()).hostname, ...cookiesSet.map(({ domain }) => domain.replace(/^\./, ''))];
-            if (cookiesSet.length && sameCookies(cookies, cookiesSent, hosts)) await context.addCookies(cookiesSet).catch(() => {});
+            if (cookiesSet.length && sameCookies(cookies, cookiesSent, hosts)) {
+              // Nor where the load’s cookies changed while the file was loading
+              const cookiesNow = await context.cookies();
+              const cookiesFitting = cookiesSet.filter((cookie) => valueReplaced(cookiesNow, cookie) === valueReplaced(cookies, cookie));
+              if (cookiesFitting.length) await context.addCookies(cookiesFitting).catch(() => {});
+            }
             await route.fulfill(answer);
           } catch {
             // The page may have closed in the meantime

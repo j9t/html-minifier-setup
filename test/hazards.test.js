@@ -277,6 +277,11 @@ describe('`findHazards`', () => {
     }
   });
 
+  test('Ignores case of ASCII letters only when matching removed IDs in quirks mode', async () => {
+    const before = '<style id="ä-css">a{}</style><style>#Ä-css ~ p{color:red}</style>';
+    assert.deepStrictEqual(findHazards('mergeRemovingIDs', await analyze(before), before, '<style>a{}#Ä-css ~ p{color:red}</style>'), []);
+  });
+
   test('Flags IDs removed from merged elements that scripts name with escapes', async () => {
     const context = await analyze('<script>document.getElementById("\\u0062-css")</script>');
     assert.match(levels(findHazards('mergeRemovingIDs', context, '<style id="b-css">b{}</style>', '<style>b{}</style>'), 'risk')[0]?.message ?? '', /`b-css`/);
