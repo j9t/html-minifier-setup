@@ -38,6 +38,8 @@ const MAX_PER_KIND = 3;
 const MODES = { 'quirks': 'quirks mode', 'limited-quirks': 'almost standards mode', 'no-quirks': 'standards mode' };
 const RE_STRING_LITERAL = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 const RE_WORD = /[\w-]+/g;
+// Names as CSS allows them, including non-ASCII characters
+const RE_NAME = /[\w\u0080-\uFFFF-]+/g;
 // What separates classes in HTML, unlike JavaScript’s `\s`, which includes no-break spaces
 const RE_WHITESPACE_ASCII = /[ \t\n\f\r]+/;
 // URLs that, unquoted, may hold braces
@@ -411,13 +413,16 @@ export async function analyzePage(page) {
     const content = literal[2] ?? '';
     // Words, and what whitespace separates, for names like `md:open`, as written and decoded
     for (const text of new Set([content, unescapeJs(content)])) {
-      for (const word of [...text.match(RE_WORD) ?? [], ...text.split(RE_WHITESPACE_ASCII)]) if (word) scriptStrings.add(word);
+      for (const word of [...text.match(RE_WORD) ?? [], ...text.match(RE_NAME) ?? [], ...text.split(RE_WHITESPACE_ASCII)]) if (word) scriptStrings.add(word);
+      for (const match of text.matchAll(RE_ATTRIBUTE_SELECTOR)) attributeRefs.add((match[1] ?? '').toLowerCase());
     }
     // Names in selectors, as in `querySelector('.md\\:open')`, decoded as in style sheets
     if (content.includes('\\')) {
-      for (const name of namesOf(readStyles(`${unescapeJs(content)}{}`).rules)) if (!name.startsWith('[')) scriptStrings.add(name.slice(1));
+      for (const name of namesOf(readStyles(`${unescapeJs(content)}{}`).rules)) {
+        if (name.startsWith('[')) attributeRefs.add(name.slice(1).toLowerCase());
+        else scriptStrings.add(name.slice(1));
+      }
     }
-    for (const match of content.matchAll(RE_ATTRIBUTE_SELECTOR)) attributeRefs.add((match[1] ?? '').toLowerCase());
   }
   for (const match of scriptText.matchAll(RE_ATTRIBUTE_CALL)) attributeRefs.add((match[1] ?? '').toLowerCase());
 

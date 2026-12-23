@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import playwright from 'playwright';
 import { createPage, loadPages } from '../src/pages.js';
 import { combineOriginals, createGuard, createLimit, createRenderer, playwrightCli, regionsMoved, serve, shiftOf } from '../src/render.js';
 
@@ -393,6 +394,68 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
       await r.compare(createPage({ id: 'other.html', html: other }), `${other}<!-- changed -->`);
       assert.deepStrictEqual(cookies, { '/first.css': undefined, '/same.css': 'session=1', '/other.css': undefined });
     } finally {
+      server.close();
+    }
+  });
+
+  test('Keeps cookies that redirects of other origins set, for each load getting the file', async () => {
+    /** @type {Record<string, string | undefined>} */
+    const cookies = {};
+    const server = http.createServer((request, response) => {
+      cookies[request.url ?? ''] = request.headers.cookie;
+      if (request.url === '/moved.css') {
+        response.writeHead(302, { 'location': '/target.css', 'set-cookie': 'session=1; Path=/' }).end();
+      } else {
+        response.writeHead(200, { 'content-type': 'text/css' }).end('p { color: red }');
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      /** @param {string} name */
+      const link = (name) => `<link rel=stylesheet href=http://127.0.0.1:${port}/${name}.css>`;
+      // The second page gets the redirected file as stored
+      for (const name of ['first', 'second']) {
+        const html = `<!doctype html>${link('moved')}<script>document.write('${link(name)}')</script><p>a</p>`;
+        await r.compare(createPage({ id: `${name}.html`, html }), `${html}<!-- changed -->`);
+      }
+      assert.deepStrictEqual(cookies, { '/moved.css': undefined, '/target.css': 'session=1', '/first.css': 'session=1', '/second.css': 'session=1' });
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Doesn’t fetch files from other origins after closing', async (t) => {
+    let requests = 0;
+    const server = http.createServer((request, response) => {
+      requests++;
+      response.writeHead(200, { 'content-type': 'text/css' }).end('p { color: red }');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const { renderer: closing } = await createRenderer({ viewports: [{ width: 800, height: 600 }] });
+    assert.ok(closing);
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      const { promise: released, resolve: release } = Promise.withResolvers();
+      const newContext = playwright.request.newContext.bind(playwright.request);
+      const mocked = t.mock.method(playwright.request, 'newContext', async (/** @type {Parameters<typeof newContext>} */ ...args) => {
+        const context = await newContext(...args);
+        await released;
+        return context;
+      });
+      // Requested without holding up loading
+      const html = `<!doctype html><p>a</p><script>addEventListener("load", () => { new Image().src = "http://127.0.0.1:${port}/a"; })</script>`;
+      await closing.compare(createPage({ id: 'closing.html', html }), `${html}<!-- changed -->`);
+      assert.strictEqual(mocked.mock.callCount(), 1);
+      const closed = closing.close();
+      // Long enough for closing to finish, where it doesn’t wait
+      await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1000))]);
+      release(undefined);
+      await closed;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.strictEqual(requests, 0);
+    } finally {
+      await closing.close().catch(() => {});
       server.close();
     }
   });

@@ -29,6 +29,16 @@ describe('`analyzePage`', () => {
     assert.deepStrictEqual([...context.attributeRefs].sort(), ['data-x', 'method', 'type']);
   });
 
+  test('Collects attribute references that scripts write with escapes', async () => {
+    const context = await analyze('<script>q("style[\\u0069d]"); q("[\\\\74 ype=text]"); q("[data-x]")</script>');
+    assert.deepStrictEqual([...context.attributeRefs].sort(), ['data-x', 'id', 'type']);
+  });
+
+  test('Collects names with non-ASCII characters from selectors and markup in scripts', async () => {
+    const context = await analyze('<script>q("#主题"); q("p.größe-1:hover"); x("<b class=\'émoji\'>"); y("“quoted”")</script>');
+    for (const name of ['主题', 'größe-1', 'émoji', 'quoted']) assert.ok(context.scriptStrings.has(name), name);
+  });
+
   test('Collects style sheets that style sheets import, relative to the importing sheet', async () => {
     const context = await analyze('<link rel="stylesheet" href="css/a.css"><style>@import "/inline.css";</style>', {
       'css/a.css': '/* @import "skipped.css"; */ @import "b.css" screen; @import url(\'/c.css\');',

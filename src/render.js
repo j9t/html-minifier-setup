@@ -35,7 +35,7 @@ import { differencesOutside, looksSame } from './screenshots.js';
 /** @typedef {{width: number, height: number}} Viewport */
 /** @typedef {{path: string, x: number, y: number, width: number, height: number}} Box */
 /** @typedef {{shot: Buffer, text: string, errors: string[], blocked: string[], failed: string[], boxes: Box[]}} Capture */
-/** @typedef {{status: number, headers: Record<string, string>, body: Buffer} | null} Stored */
+/** @typedef {{status: number, headers: Record<string, string>, body: Buffer, cookies: import('playwright').Cookie[]} | null} Stored `cookies`: those set while fetching, including by redirects */
 
 // @@ Probe a higher or core-based default, weighing speed against memory and inconclusive renders
 export const CONCURRENCY_DEFAULT = 4;
@@ -329,6 +329,9 @@ export function createLimit(limit) {
   };
 }
 
+/** @param {import('playwright').Cookie} cookie */
+const describeCookie = ({ name, value, domain, path: pathCookie, expires }) => JSON.stringify([name, value, domain, pathCookie, expires]);
+
 /**
  * A renderer using the first browser that starts, or, where none does, why not
  * @param {{viewports?: Viewport[], timeout?: number, browsers?: Browser[], concurrency?: number, followLinks?: boolean, allowShift?: number}} [settings] `concurrency`: pages rendered at once; `followLinks`: as for `serve`; `allowShift`: pixels elements may move or change size by, where nothing else differs
@@ -380,9 +383,10 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
   // Files from elsewhere (e.g., CDNs), fetched once, for all loads to get the same
   /** @type {Map<string, Promise<Stored>>} */
   const stored = new Map();
-  // Open while they fetch, for closing to end them
-  /** @type {Set<import('playwright').APIRequestContext>} */
+  // Opening, or open while they fetch, for closing to end them
+  /** @type {Set<Promise<import('playwright').APIRequestContext>>} */
   const fetching = new Set();
+  let closing = false;
 
   /**
    * Fetches a file on its own rather than in the context of the page requesting it, as responses
@@ -392,19 +396,23 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
    * @returns {Promise<Stored>}
    */
   async function fetchFile(request, cookies) {
-    const requests = await playwrightLoaded.request.newContext({ storageState: { cookies, origins: [] } });
-    fetching.add(requests);
+    const opening = playwrightLoaded.request.newContext({ storageState: { cookies, origins: [] } });
+    fetching.add(opening);
     try {
+      const requests = await opening;
+      if (closing) return null;
       const response = await requests.fetch(request, { timeout });
+      const sent = new Set(cookies.map(describeCookie));
       return {
         status: response.status(),
         headers: Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !HEADERS_TRANSFER.has(name))),
-        body: await response.body()
+        body: await response.body(),
+        cookies: (await requests.storageState()).cookies.filter((cookie) => !sent.has(describeCookie(cookie)))
       };
     } finally {
-      fetching.delete(requests);
+      fetching.delete(opening);
       // Frees the response, too
-      await requests.dispose().catch(() => {});
+      await opening.then((requests) => requests.dispose()).catch(() => {});
     }
   }
 
@@ -467,7 +475,11 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
               stored.set(key, pending);
             }
             const response = await pending;
-            await (response ? route.fulfill(response) : route.abort('failed'));
+            if (!response) return await route.abort('failed');
+            const { cookies: cookiesSet, ...answer } = response;
+            // As the browser only sees the last response, not redirects
+            if (cookiesSet.length) await context.addCookies(cookiesSet).catch(() => {});
+            await route.fulfill(answer);
           } catch {
             // The page may have closed in the meantime
             await route.abort('failed').catch(() => {});
@@ -620,6 +632,7 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
         return verdict;
       },
       async close() {
+        closing = true;
         try {
           await answered(async () => {
             // Contexts first, as a browser waits for pages that stopped responding (Chrome: 30 s)
@@ -631,7 +644,7 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
         } finally {
           // Each regardless of whether others fail
           await Promise.allSettled([
-            ...[...fetching].map((requests) => requests.dispose()),
+            ...[...fetching].map(async (opening) => (await opening).dispose()),
             ...[...servers.values()].map(async (server) => (await server).close())
           ]);
         }
