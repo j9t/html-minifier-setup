@@ -361,6 +361,11 @@ describe('`formatConfiguration`', () => {
     assert.doesNotMatch(text, /in effect already/);
   });
 
+  test('Names a single option in effect already alongside the recommended configuration', () => {
+    const text = formatConfiguration(resultOf(SIZES, [{ name: 'collapseWhitespace', status: 'accepted' }, { name: 'useShortDoctype', status: 'in-effect' }]));
+    assert.match(text, /These pages have `useShortDoctype` in effect already\. To keep it so .*, add it—as it changes nothing here/);
+  });
+
   test('Names options in effect already alongside the recommended configuration', () => {
     const result = resultOf(SIZES, [{ name: 'removeComments', options: { removeComments: true } }, { name: 'useShortDoctype', status: 'in-effect', options: { useShortDoctype: true } }, { name: 'minifyCSS', status: 'in-effect', options: { minifyCSS: true } }]);
     result.options = { removeComments: true };

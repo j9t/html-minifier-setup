@@ -197,21 +197,6 @@ describe('`findHazards`', () => {
     assert.deepStrictEqual(findHazards('collapseWhitespace', context, '<p>a', '<p>a'), []);
   });
 
-  test('Flags minifying CSS that Lightning CSS can’t fully read, as it drops what it can’t read', async () => {
-    const context = await analyze('');
-    const scoped = '<style>@scope (.poem) { white-space: pre-line }</style><p class="poem">a\nb</p>';
-    const hazards = findHazards('minifyCSS', context, scoped, '<style>@scope(.poem){}</style><p class="poem">a\nb</p>');
-    assert.strictEqual(levels(hazards, 'check').length, 1);
-    assert.match(hazards[0]?.message ?? '', /@scope \(\.poem\)/);
-    assert.strictEqual(levels(findHazards('minifyCSS', context, '<p style="color: red; *zoom: 1">a</p>', '<p style="color:red">a</p>'), 'check').length, 1);
-  });
-
-  test('Finds no hazard minifying CSS that Lightning CSS reads, or CSS that minifying leaves', async () => {
-    const context = await analyze('');
-    assert.deepStrictEqual(findHazards('minifyCSS', context, '<style>p { color: red }</style><p style="margin: 0 ">a</p>', '<style>p{color:red}</style><p style="margin:0">a</p>'), []);
-    assert.deepStrictEqual(findHazards('minifyCSS', context, '<style>@scope (.poem) { white-space: pre-line }</style><p>a  b</p>', '<style>@scope (.poem) { white-space: pre-line }</style><p>a b</p>'), []);
-  });
-
   test('Flags removed comments that look meaningful', async () => {
     const context = await analyze('');
     const hazards = findHazards('removeComments', context, '<!-- ko text: a --><!-- /ko --><!-- plain -->', '');
@@ -235,6 +220,23 @@ describe('`findHazards`', () => {
     const hazards = findHazards('removeEmptyElements', context, '<div class="slot"></div><span class="other"></span>', '');
     assert.strictEqual(levels(hazards, 'risk').length, 1);
     assert.match(hazards[0]?.message ?? '', /slot/);
+  });
+
+  test('Flags IDs removed from merged elements that scripts name or select on', async () => {
+    const before = '<style id="a-css">a{}</style><style id="b-css">b{}</style>';
+    const after = '<style>a{}b{}</style>';
+    const named = findHazards('mergeRemovingIDs', await analyze('<script>document.getElementById("b-css").remove()</script>'), before, after);
+    assert.match(levels(named, 'risk')[0]?.message ?? '', /`b-css`/);
+    assert.doesNotMatch(levels(named, 'risk')[0]?.message ?? '', /a-css/);
+    const selected = findHazards('mergeRemovingIDs', await analyze('<script>document.querySelectorAll("style[id$=css]")</script>'), before, after);
+    assert.match(levels(selected, 'risk')[0]?.message ?? '', /`id`/);
+    assert.deepStrictEqual(findHazards('mergeRemovingIDs', await analyze('<script>document.getElementById("main")</script>'), before, after), []);
+  });
+
+  test('Flags scripts merged by removing IDs where scripts use `document.currentScript`, but not style sheets', async () => {
+    const context = await analyze('<script>document.currentScript.remove()</script>');
+    assert.strictEqual(levels(findHazards('mergeRemovingIDs', context, '<script id=a>a()</script><script id=b>b()</script>', '<script>a();b()</script>'), 'check').length, 1);
+    assert.deepStrictEqual(findHazards('mergeRemovingIDs', context, '<style id=a>a{}</style><style id=b>b{}</style>', '<style>a{}b{}</style>'), []);
   });
 
   test('Flags style rules removed for classes that scripts name', async () => {

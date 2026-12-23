@@ -367,6 +367,8 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
   const browserOpen = browser;
   const serverOpen = serverBrowser;
   const answered = createGuard(timeout);
+  // Not a page’s context, as responses end with it, while files are for all loads
+  const requests = await playwright.request.newContext();
 
   /** @type {Map<string | null, ReturnType<typeof serve>>} */
   const servers = new Map();
@@ -425,22 +427,27 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
         tab.on('requestfailed', (request) => { if (TYPES_FAILING.has(request.resourceType())) failed.push(request.url()); });
         // Before the page’s route, which, added later, takes precedence
         await answered(() => tab.route((target) => /^https?:$/.test(target.protocol) && target.origin !== urlRequested.origin, async (route) => {
-          const request = route.request();
-          if (request.method() !== 'GET') return route.continue();
-          // By origin, too, as answers may depend on it (e.g., CORS headers)
-          const origin = await request.headerValue('origin');
-          const key = origin ? `${origin} ${request.url()}` : request.url();
-          let pending = stored.get(key);
-          if (!pending) {
-            pending = route.fetch({ timeout }).then(async (response) => ({
-              status: response.status(),
-              headers: Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !HEADERS_TRANSFER.has(name))),
-              body: await response.body()
-            }), () => null);
-            stored.set(key, pending);
+          try {
+            const request = route.request();
+            if (request.method() !== 'GET') return await route.continue();
+            // By origin, too, as answers may depend on it (e.g., CORS headers)
+            const origin = await request.headerValue('origin');
+            const key = origin ? `${origin} ${request.url()}` : request.url();
+            let pending = stored.get(key);
+            if (!pending) {
+              pending = requests.fetch(request, { timeout }).then(async (response) => ({
+                status: response.status(),
+                headers: Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !HEADERS_TRANSFER.has(name))),
+                body: await response.body()
+              })).catch(() => null);
+              stored.set(key, pending);
+            }
+            const response = await pending;
+            await (response ? route.fulfill(response) : route.abort('failed'));
+          } catch {
+            // The page may have closed in the meantime
+            await route.abort('failed').catch(() => {});
           }
-          const response = await pending;
-          return response ? route.fulfill(response) : route.abort('failed');
         }));
         await answered(() => tab.route((target) => target.href === urlRequested.href, (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html })));
         await tab.goto(url, { waitUntil: 'load', timeout });
@@ -598,6 +605,7 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
         } catch {
           await serverOpen.kill();
         } finally {
+          await requests.dispose();
           await Promise.all([...servers.values()].map(async (server) => (await server).close()));
         }
       }

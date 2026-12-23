@@ -4,6 +4,26 @@ All notable changes to HTML Minifier Setup (HMS) are documented in this file, wh
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-23
+
+### Fixed
+
+* Stopped crashing (“Response has been disposed”) where pages close while files from other origins are still loading
+* Stopped treating files from other origins as failed for all loads where the page first requesting them closed before they arrived
+
+### Added
+
+* Added support for HTML Minifier’s `mergeRemovingIDs`, bringing in `mergeStyles` or `mergeScripts` where these only save something along with it, and rejecting it where scripts name IDs it removes
+
+### Changed
+
+* Set names of options HTML Minifier Setup doesn’t evaluate yet in backticks, like other options in notes
+* Warned about `document.currentScript` only where `mergeScripts` does merge scripts
+
+### Removed
+
+* Removed the check for CSS Lightning CSS can’t fully read (HTML Minifier, as of 5.6.0, keeps such CSS as written—with older versions, `minifyCSS` may drop it)
+
 ## [0.8.0] - 2026-12-15
 
 ### Fixed

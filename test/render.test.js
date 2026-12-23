@@ -373,6 +373,29 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
       server.close();
     }
   });
+
+  test('Fetches files from other origins for later loads, too, where the page first requesting them closes before they arrive', async () => {
+    let requests = 0;
+    const server = http.createServer((request, response) => {
+      requests++;
+      setTimeout(() => response.writeHead(200, { 'content-type': 'text/css' }).end('p { color: red }'), 1500);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      const url = `http://127.0.0.1:${port}/slow.css`;
+      // Requested without holding up loading
+      const early = `<!doctype html><p>a</p><script>addEventListener("load", () => { new Image().src = "${url}"; })</script>`;
+      await r.compare(createPage({ id: 'early.html', html: early }), `${early}<!-- changed -->`);
+      const late = `<!doctype html><link rel=stylesheet href=${url}><p>a</p>`;
+      const verdict = await r.compare(createPage({ id: 'late.html', html: late }), `${late}<!-- changed -->`);
+      assert.deepStrictEqual(verdict.failed, []);
+      assert.strictEqual(verdict.equal, true);
+      assert.strictEqual(requests, 1);
+    } finally {
+      server.close();
+    }
+  });
 });
 
 describe('`createRenderer` with allowed shifts', { skip: renderer ? false : `No browser: ${reason}` }, () => {

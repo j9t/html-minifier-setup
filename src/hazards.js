@@ -288,22 +288,6 @@ function readStyles(css) {
 }
 
 /**
- * The first problem Lightning CSS has reading CSS, which, recovering, it drops
- * @param {string} css
- * @param {boolean} inAttribute
- */
-function problemReading(css, inAttribute) {
-  try {
-    const { warnings } = inAttribute
-      ? transformStyleAttribute({ code: Buffer.from(css), errorRecovery: true })
-      : transform({ filename: 'style.css', code: Buffer.from(css), errorRecovery: true });
-    return warnings[0]?.message;
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err);
-  }
-}
-
-/**
  * Rules that some element may match, judged by the tag, classes, IDs, and attributes of the last
  * compound of each selector—erring toward a match
  * @template {CssRule} T
@@ -461,23 +445,6 @@ export function findHazards(name, context, before, after) {
     }
   }
 
-  // @@ Drop once HTML Minifier >5.5.3 is required, which keeps CSS Lightning CSS can’t fully read
-  if (name === 'minifyCSS') {
-    /** @param {string} html */
-    const styles = (html) => elementsOf(html).flatMap((element) => [
-      ...element.tagName === 'style' ? [JSON.stringify([false, textOf(element)])] : [],
-      ...element.attrs.filter((item) => item.name === 'style').map((item) => JSON.stringify([true, item.value]))
-    ]);
-    let count = 0;
-    for (const key of removed(styles(before), styles(after))) {
-      const [inAttribute, css] = /** @type {[boolean, string]} */ (JSON.parse(key));
-      const problem = problemReading(css, inAttribute);
-      if (problem && count++ < MAX_PER_KIND) {
-        hazards.push({ level: 'check', message: `Minifies CSS that Lightning CSS can’t fully read, which it drops (${problem}): ${clip(css.trim().replace(/\s+/g, ' '), 40)}` });
-      }
-    }
-  }
-
   if (name === 'removeComments') {
     /** @param {string} html */
     const comments = (html) => {
@@ -552,7 +519,25 @@ export function findHazards(name, context, before, after) {
     }
   }
 
-  if (name === 'mergeScripts' && /\bcurrentScript\b/.test(context.scriptText)) {
+  if (name === 'mergeRemovingIDs') {
+    /** @param {string} html */
+    const ids = (html) => elementsOf(html).flatMap((element) => element.tagName === 'script' || element.tagName === 'style' ? attr(element, 'id') || [] : []);
+    const gone = removed(ids(before), ids(after));
+    const named = gone.filter((id) => context.scriptStrings.has(id));
+    if (named.length) {
+      hazards.push({ level: 'risk', message: `Removes the ID${named.length === 1 ? '' : 's'} ${named.slice(0, MAX_PER_KIND).map((id) => `\`${id}\``).join(', ')}, which scripts name and may look up` });
+    }
+    if (gone.length && context.attributeRefs.has('id')) {
+      hazards.push({ level: 'risk', message: 'Removes `id` attributes, which style sheets or scripts select on' });
+    }
+    if (gone.length && context.scriptsUnread.length) {
+      hazards.push({ level: 'note', message: `Removes IDs that unread scripts may look up (${clip(context.scriptsUnread.join(', '))})` });
+    }
+  }
+
+  /** @param {string} html */
+  const countScripts = (html) => elementsOf(html).filter((element) => element.tagName === 'script').length;
+  if ((name === 'mergeScripts' || name === 'mergeRemovingIDs') && /\bcurrentScript\b/.test(context.scriptText) && countScripts(after) < countScripts(before)) {
     hazards.push({ level: 'check', message: 'Scripts use `document.currentScript`, which merging changes' });
   }
 

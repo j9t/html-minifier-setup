@@ -150,7 +150,7 @@ describe('`customize`', () => {
 
   test('Notes options of the installed HTML Minifier it doesn’t evaluate', async () => {
     const result = await customize(pageHome, { presets: false, schema: { version: '9.0.0', options: ['collapseWhitespace', 'newOption'] } });
-    assert.ok(result.notes.includes('HTML Minifier 9.0.0 has options this version of HTML Minifier Setup doesn’t evaluate yet: newOption'));
+    assert.ok(result.notes.includes('HTML Minifier 9.0.0 has options this version of HTML Minifier Setup doesn’t evaluate yet: `newOption`'));
     assert.ok(!(await customize(pageHome, { presets: false })).notes.some((note) => note.includes('doesn’t evaluate yet')));
   });
 
@@ -497,5 +497,62 @@ describe('`customize`', () => {
     const resultServed = await customize(pageHome, { renderer, presets: false });
     assert.deepStrictEqual(resultServed.blocked, []);
     assert.strictEqual(resultServed.renderedSame, true);
+  });
+});
+
+describe('`customize` with options that need any of several', () => {
+  /** @param {string} kind @param {string} code */
+  const twoOf = (kind, code) => ['a', 'b'].map((id) => `<${kind} id="${id}-part">${code.replaceAll('$', id)}</${kind}>`).join('');
+  const styles = twoOf('style', '.$ { color: red }');
+  const scripts = twoOf('script', 'window.$ = 1;');
+  /** @param {string} content */
+  const pageOf = (content) => [createPage({ id: 'ids.html', html: `<!doctype html><title>IDs</title>${content}<p class="a b">Text</p>`, resources: {} })];
+  /** @type {import('../src/select.js').Settings} */
+  const settings = { metric: 'raw', presets: false };
+
+  test('Brings in only the one that pays off', async () => {
+    for (const [content, needed, other] of /** @type {const} */ ([[styles, 'mergeStyles', 'mergeScripts'], [scripts, 'mergeScripts', 'mergeStyles']])) {
+      const result = await customize(pageOf(content), settings);
+      const found = evaluation(result, 'mergeRemovingIDs');
+      assert.strictEqual(found.status, 'accepted');
+      assert.strictEqual(found.reasons[0]?.message, `Brings in \`${needed}\`, which saves nothing alone`);
+      assert.strictEqual(result.options.mergeRemovingIDs, true);
+      assert.strictEqual(result.options[needed], true);
+      assert.ok(!(other in result.options));
+    }
+  });
+
+  test('Brings in all that pay off', async () => {
+    const result = await customize(pageOf(styles + scripts), settings);
+    assert.strictEqual(evaluation(result, 'mergeRemovingIDs').reasons[0]?.message, 'Brings in `mergeStyles` and `mergeScripts`, which save nothing alone');
+    assert.strictEqual(result.options.mergeStyles, true);
+    assert.strictEqual(result.options.mergeScripts, true);
+  });
+
+  test('Uses the one left where another is skipped, and none where all are', async () => {
+    const one = await customize(pageOf(styles + scripts), { ...settings, skip: ['mergeScripts'] });
+    assert.strictEqual(one.options.mergeRemovingIDs, true);
+    assert.ok(!('mergeScripts' in one.options));
+    const none = evaluation(await customize(pageOf(styles + scripts), { ...settings, skip: ['mergeScripts', 'mergeStyles'] }), 'mergeRemovingIDs');
+    assert.strictEqual(none.status, 'skipped');
+    assert.match(none.reasons[0]?.message ?? '', /needs `mergeStyles` or `mergeScripts`/);
+  });
+
+  test('Stays in use as long as one of them does', async () => {
+    const plain = (/** @type {string} */ kind, /** @type {string} */ code) => twoOf(kind, code).replace(/ id="[^"]*"/g, '');
+    const page = pageOf(`${plain('style', '.$ { margin: 0 }')}${styles}<hr>${plain('script', 'window.$ = 2;')}${scripts}`);
+    // Rendering breaks where scripts merge
+    const renderer = fakeRenderer((html) => (html.match(/<script/g) ?? []).length === 4);
+    const result = await customize(page, { ...settings, renderer });
+    assert.strictEqual(evaluation(result, 'mergeScripts').status, 'rejected');
+    assert.strictEqual(result.options.mergeStyles, true);
+    assert.ok(!('mergeScripts' in result.options));
+    assert.strictEqual(result.options.mergeRemovingIDs, true);
+  });
+
+  test('Rejects removing IDs that scripts look up', async () => {
+    const result = await customize(pageOf(`${styles}<hr><script>document.getElementById("a-part").remove()</script>`), settings);
+    assert.strictEqual(evaluation(result, 'mergeRemovingIDs').status, 'rejected');
+    assert.ok(!('mergeStyles' in result.options));
   });
 });

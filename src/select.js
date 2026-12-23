@@ -169,7 +169,7 @@ export async function customize(pagesGiven, settings = {}) {
   /** @type {Set<string>} */
   const notes = new Set();
   const optionsNew = unclassified(schema?.options ?? []);
-  if (optionsNew.length) notes.add(`HTML Minifier ${schema?.version} has options this version of HTML Minifier Setup doesn’t evaluate yet: ${optionsNew.join(', ')}`);
+  if (optionsNew.length) notes.add(`HTML Minifier ${schema?.version} has options this version of HTML Minifier Setup doesn’t evaluate yet: ${optionsNew.map((name) => `\`${name}\``).join(', ')}`);
 
   // Pages the minifier can’t read with the carried options are left out
   /** @type {import('./pages.js').Page[]} */
@@ -219,14 +219,21 @@ export async function customize(pagesGiven, settings = {}) {
   let pagesKeptDiffer = new Set();
 
   /** @param {string} name */
-  const requirementOf = (name) => CANDIDATES.find((candidate) => candidate.name === name)?.requires;
+  const requirementsOf = (name) => (CANDIDATES.find((candidate) => candidate.name === name)?.requires ?? [])
+    .map((requirement) => /** @type {Evaluation} */ (evaluations.get(requirement)));
   /** @param {Evaluation | undefined} evaluation */
   const isInUse = (evaluation) => evaluation?.status === 'accepted' || evaluation?.status === 'kept';
   // Requirements not in use are part of their dependents’ options instead
   /** @param {string} name */
-  const contextOptions = (name) => {
-    const requirement = evaluations.get(requirementOf(name) ?? '');
-    return { ...base, ...(isInUse(requirement) ? requirement?.options : {}) };
+  const contextOptions = (name) => combine(requirementsOf(name).filter(isInUse));
+  /**
+   * Whether an evaluation needs another one, with nothing else it requires in use or brought in
+   * @param {Evaluation} evaluation
+   * @param {Evaluation} other
+   */
+  const dependsOn = (evaluation, other) => {
+    const requirements = requirementsOf(evaluation.name);
+    return requirements.includes(other) && !requirements.some((requirement) => requirement !== other && (isInUse(requirement) || requirement.name in evaluation.options));
   };
   /** @param {Evaluation[]} list */
   const combine = (list) => Object.assign({}, base, ...list.map((evaluation) => evaluation.options));
@@ -369,7 +376,7 @@ export async function customize(pagesGiven, settings = {}) {
    */
   function dropDependents(evaluation) {
     for (const dependent of evaluations.values()) {
-      if (requirementOf(dependent.name) === evaluation.name && isInUse(dependent)) {
+      if (isInUse(dependent) && dependsOn(dependent, evaluation)) {
         dependent.status = evaluation.status;
         delete dependent.contribution;
         dependent.reasons.push({ level: 'info', message: `Needs \`${evaluation.name}\`, which is no longer in use` });
@@ -382,24 +389,38 @@ export async function customize(pagesGiven, settings = {}) {
     const total = CANDIDATES.length * pages.length;
     onProgress({ phase: 'evaluate', detail: candidate.name, current: index * pages.length, total });
     const own = candidate.name in values ? { [candidate.name]: values[candidate.name] } : candidate.options;
-    const requirement = candidate.requires ? evaluations.get(candidate.requires) : undefined;
-    // A requirement that is safe but saves nothing alone may still pay off along with what needs it
-    const paired = requirement && ['in-effect', 'no-gain', 'no-effect'].includes(requirement.status) && !isBlocking(requirement.reasons);
-    const options = paired ? { ...requirement.options, ...own } : own;
     /** @type {Evaluation} */
-    const evaluation = { name: candidate.name, options, status: 'skipped', savings: 0, reasons: [] };
+    const evaluation = { name: candidate.name, options: own, status: 'skipped', savings: 0, reasons: [] };
     evaluations.set(candidate.name, evaluation);
+    const requirements = requirementsOf(candidate.name);
+    const usable = requirements.some(isInUse);
+    // Safe requirements that save nothing alone may still pay off along with what needs them
+    const idle = requirements.filter((requirement) => ['in-effect', 'no-gain', 'no-effect'].includes(requirement.status) && !isBlocking(requirement.reasons));
     if (skip.includes(candidate.name)) {
       evaluation.reasons.push({ level: 'info', message: 'Skipped as asked' });
-    } else if (requirement && !isInUse(requirement) && !paired) {
-      evaluation.reasons.push({ level: 'info', message: `Not evaluated, as it needs \`${requirement.name}\`, which ${requirement.status === 'skipped' ? 'was skipped' : 'doesn’t fit'}` });
+    } else if (requirements.length && !usable && !idle.length) {
+      const [requirement] = requirements;
+      const why = requirements.length > 1 ? 'none of which can be used' : `which ${requirement?.status === 'skipped' ? 'was skipped' : 'doesn’t fit'}`;
+      evaluation.reasons.push({ level: 'info', message: `Not evaluated, as it needs ${requirements.map(({ name }) => `\`${name}\``).join(' or ')}, ${why}` });
     } else {
-      Object.assign(evaluation, await evaluateStatic(candidate.name, options, async (step, page) => {
+      let brought = usable ? [] : idle;
+      if (requirements.length > 1 && idle.length) {
+        // Where any of several will do, only those that pay off
+        const savingsWithout = usable ? (await evaluateStatic(candidate.name, own)).savings : 0;
+        const outcomes = await Promise.all(idle.map((requirement) => evaluateStatic(candidate.name, { ...requirement.options, ...own })));
+        const paying = idle.filter((_, position) => {
+          const outcome = outcomes[position];
+          return outcome && ['accepted', 'kept'].includes(outcome.status) && outcome.savings > savingsWithout;
+        });
+        if (usable || paying.length) brought = paying;
+      }
+      evaluation.options = Object.assign({}, ...brought.map((requirement) => requirement.options), own);
+      Object.assign(evaluation, await evaluateStatic(candidate.name, evaluation.options, async (step, page) => {
         onProgress({ phase: 'evaluate', detail: `${candidate.name} · ${page.id}`, current: index * pages.length + step, total });
         await yieldTurn();
       }));
-      if (paired && (evaluation.status === 'accepted' || evaluation.status === 'kept')) {
-        evaluation.reasons.unshift({ level: 'info', message: `Brings in \`${requirement.name}\`, which saves nothing alone` });
+      if (brought.length && isInUse(evaluation)) {
+        evaluation.reasons.unshift({ level: 'info', message: `Brings in ${brought.map(({ name }) => `\`${name}\``).join(' and ')}, which ${brought.length === 1 ? 'saves' : 'save'} nothing alone` });
       }
       if (evaluation.status === 'rejected' && FALLBACKS[candidate.name]) {
         const reasons = evaluation.reasons;
@@ -462,7 +483,13 @@ export async function customize(pagesGiven, settings = {}) {
         const own = owns[index]?.failures ?? [];
         return own.length ? [/** @type {[Evaluation, Reason[]]} */ ([evaluation, renderReasons(own)])] : [];
       });
-      for (const [evaluation, reasons] of culprits) await demote(evaluation, reasons);
+      const failing = new Set(culprits.map(([evaluation]) => evaluation));
+      for (const [evaluation, reasons] of culprits) {
+        const requirements = requirementsOf(evaluation.name);
+        // Rendered again without the requirement that failed, where another will do
+        if (requirements.length > 1 && requirements.some((requirement) => failing.has(requirement))) continue;
+        await demote(evaluation, reasons);
+      }
       if (culprits.length) continue;
 
       // Options that only break rendering together: Keep those saving most while rendering holds,
@@ -471,8 +498,7 @@ export async function customize(pagesGiven, settings = {}) {
       const together = [];
       const counter = { done: 0 };
       for (const evaluation of testable.sort((a, b) => b.savings - a.savings)) {
-        const requirement = requirementOf(evaluation.name);
-        const { failures: own } = await failingPages(subset, combine([...kept, ...together, ...(requirement ? [/** @type {Evaluation} */ (evaluations.get(requirement))] : []), evaluation]), { detail: `${evaluation.name} added`, counter, total: testable.length * subset.length });
+        const { failures: own } = await failingPages(subset, combine([...kept, ...together, ...requirementsOf(evaluation.name).filter(isInUse), evaluation]), { detail: `${evaluation.name} added`, counter, total: testable.length * subset.length });
         if (own.length) {
           const others = together.map((other) => `\`${other.name}\``).join(', ');
           await demote(evaluation, renderReasons(own).map((reason) => ({ ...reason, message: `${reason.message}, together with ${others || 'kept options'}` })));
@@ -516,7 +542,7 @@ export async function customize(pagesGiven, settings = {}) {
       let done = 0;
       onProgress({ phase: 'contribute', detail: `${measured.length} options`, current: 0, total: measured.length });
       await Promise.all(measured.map(async (evaluation) => {
-        const without = used.filter((other) => other !== evaluation && requirementOf(other.name) !== evaluation.name);
+        const without = used.filter((other) => other !== evaluation && !dependsOn(other, evaluation));
         evaluation.contribution = await totalOf(combine(without)) - final;
         onProgress({ phase: 'contribute', detail: evaluation.name, current: ++done, total: measured.length });
       }));
