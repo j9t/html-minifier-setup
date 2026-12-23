@@ -268,6 +268,15 @@ describe('`findHazards`', () => {
     assert.deepStrictEqual(findHazards('mergeRemovingIDs', context, before, before.replace('a{}', 'a{color:red}')), []);
   });
 
+  test('Flags IDs removed from merged elements regardless of case in quirks mode only', async () => {
+    const before = '<body><style id="b-css">a{}</style><style>#B-CSS ~ button:hover{color:red}</style><button>Go</button></body>';
+    const after = '<body><style>a{}#B-CSS ~ button:hover{color:red}</style><button>Go</button></body>';
+    for (const context of [await analyze(before), await analyze('<script>document.querySelector("#B-CSS")</script>')]) {
+      assert.match(levels(findHazards('mergeRemovingIDs', context, before, after), 'risk')[0]?.message ?? '', /`b-css`/);
+      assert.deepStrictEqual(findHazards('mergeRemovingIDs', context, `<!doctype html>${before}`, `<!doctype html>${after}`), []);
+    }
+  });
+
   test('Flags IDs removed from merged elements that scripts name with escapes', async () => {
     const context = await analyze('<script>document.getElementById("\\u0062-css")</script>');
     assert.match(levels(findHazards('mergeRemovingIDs', context, '<style id="b-css">b{}</style>', '<style>b{}</style>'), 'risk')[0]?.message ?? '', /`b-css`/);
