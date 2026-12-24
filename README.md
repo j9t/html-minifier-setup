@@ -72,7 +72,7 @@ Where full whitespace collapsing breaks a page, HTML Minifier Setup falls back t
 
 | Check | Catches | Needs |
 | --- | --- | --- |
-| Static | What scripts and style sheets of the page (including linked local or same-origin ones) rely on: comments that frameworks read (e.g., Knockout, Lit, hydration markers), empty elements scripts fill, classes scripts add after `removeUnusedCSS` removed their rules, attributes that style sheets or scripts select on, CSS that keeps whitespace, and CSS that `minifyCSS` would drop (e.g., in `@scope` blocks) | Nothing |
+| Static | What style sheets and scripts of the page (including linked local or same-origin ones) rely on: comments that frameworks read (e.g., Knockout, Lit, hydration markers), empty elements scripts fill, classes scripts add after `removeUnusedCSS` removed their rules, attributes that style sheets or scripts select on, IDs they use that `mergeRemovingIDs` removes, and CSS that keeps whitespace | Nothing |
 | Render | Anything that changes what the page looks like on load, or adds script errors | Chromium, Chrome, or Edge |
 
 In the report, options are _recommended_, _kept_ (as asked), or not used because they _don’t fit_ these pages, are _in effect already_, have _no gain_ by the chosen metric, have _no effect_, or were _skipped_. With `--json`, statuses are `accepted`, `kept`, `rejected`, `in-effect`, `no-gain`, `no-effect`, and `skipped`.
@@ -88,7 +88,7 @@ Options that make pages look different are mostly doing what they’re designed 
 The checks can show that options change pages, not that they never will:
 
 * The render check sees pages as they load, not after interaction (e.g., a menu a script opens, using classes `removeUnusedCSS` removed).
-* Scripts from other origins can’t be read, and classes or attributes a script builds at runtime (e.g., `'is-' + state`) can’t be found.
+* Style sheets and scripts from other origins can’t be read, and classes or attributes a script builds at runtime (e.g., `'is-' + state`) can’t be found.
 * Screenshots must match exactly, except for anti-aliasing and moves of less than a pixel. Lossy changes (e.g., SVG coordinates that `minifySVG` rounds) therefore count as differences. The tolerance isn’t perfect: Some anti-aliasing may still count, and subtle color changes on thin text may go unnoticed.
 * Pages that options kept with `--keep` make look different can’t show whether other options do, too.
 * A page sample may miss templates the rest of the site uses—for sites with many different templates, raise `--sample`.

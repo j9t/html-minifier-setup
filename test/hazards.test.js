@@ -29,6 +29,16 @@ describe('`analyzePage`', () => {
     assert.deepStrictEqual([...context.attributeRefs].sort(), ['data-x', 'method', 'type']);
   });
 
+  test('Collects attribute references that scripts write with escapes', async () => {
+    const context = await analyze('<script>q("style[\\u0069d]"); q("[\\\\74 ype=text]"); q("[data-x]"); el.hasAttribute("m\\u0065dia")</script>');
+    assert.deepStrictEqual([...context.attributeRefs].sort(), ['data-x', 'id', 'media', 'type']);
+  });
+
+  test('Collects names with non-ASCII characters from selectors and markup in scripts', async () => {
+    const context = await analyze('<script>q("#主题"); q("p.größe-1:hover"); x("<b class=\'émoji\'>"); y("“quoted”")</script>');
+    for (const name of ['主题', 'größe-1', 'émoji', 'quoted']) assert.ok(context.scriptStrings.has(name), name);
+  });
+
   test('Collects style sheets that style sheets import, relative to the importing sheet', async () => {
     const context = await analyze('<link rel="stylesheet" href="css/a.css"><style>@import "/inline.css";</style>', {
       'css/a.css': '/* @import "skipped.css"; */ @import "b.css" screen; @import url(\'/c.css\');',
@@ -133,6 +143,28 @@ describe('`findHazards`', () => {
     assert.strictEqual(levels(findHazards('collapseWhitespace', context, '<p id="a\u00A0z">a\nb</p>', '<p id="a\u00A0z">a b</p>'), 'check').length, 1);
   });
 
+  test('Matches whitespace rules by class names and IDs regardless of case in quirks mode only', async () => {
+    for (const selector of ['.Poem', '#Verse']) {
+      const context = await analyze(`<style>${selector} { white-space: pre-line }</style>`);
+      const [before, after] = ['<p class="poem" id="verse">a\nb</p>', '<p class="poem" id="verse">a b</p>'];
+      assert.strictEqual(levels(findHazards('collapseWhitespace', context, before, after), 'check').length, 1, selector);
+      assert.deepStrictEqual(findHazards('collapseWhitespace', context, `<!doctype html>${before}`, `<!doctype html>${after}`), [], selector);
+    }
+  });
+
+  test('Flags removed elements and style rules that scripts name regardless of case in quirks mode only', async () => {
+    const context = await analyze('<script>document.querySelector(".Menu"); document.querySelector("#Main")</script>');
+    for (const [name, before, after] of /** @type {const} */ ([
+      ['removeEmptyElements', '<div class="menu"></div><p id="main"></p><p>a</p>', '<p>a</p>'],
+      ['removeUnusedCSS', '<style>.menu{color:red}#main{color:red}</style>', '<style></style>']
+    ])) {
+      const messages = levels(findHazards(name, context, before, after), 'risk').map((hazard) => hazard.message).join();
+      assert.match(messages, /menu/, name);
+      assert.match(messages, /main/, name);
+      assert.deepStrictEqual(findHazards(name, context, `<!doctype html>${before}`, `<!doctype html>${after}`), [], name);
+    }
+  });
+
   test('Matches whitespace rules by attribute selectors whatever their values hold', async () => {
     for (const [selector, element] of [['a[href$=".txt"]', '<a href="x.txt">'], ['[title="a b"]', '<p title="a b">'], ['p[class~=x]', '<p class="x">'], ['a[href=\\#main]', '<a href="#main">']]) {
       const context = await analyze(`<style>${selector} { white-space: pre-line }</style>`);
@@ -197,21 +229,6 @@ describe('`findHazards`', () => {
     assert.deepStrictEqual(findHazards('collapseWhitespace', context, '<p>a', '<p>a'), []);
   });
 
-  test('Flags minifying CSS that Lightning CSS can’t fully read, as it drops what it can’t read', async () => {
-    const context = await analyze('');
-    const scoped = '<style>@scope (.poem) { white-space: pre-line }</style><p class="poem">a\nb</p>';
-    const hazards = findHazards('minifyCSS', context, scoped, '<style>@scope(.poem){}</style><p class="poem">a\nb</p>');
-    assert.strictEqual(levels(hazards, 'check').length, 1);
-    assert.match(hazards[0]?.message ?? '', /@scope \(\.poem\)/);
-    assert.strictEqual(levels(findHazards('minifyCSS', context, '<p style="color: red; *zoom: 1">a</p>', '<p style="color:red">a</p>'), 'check').length, 1);
-  });
-
-  test('Finds no hazard minifying CSS that Lightning CSS reads, or CSS that minifying leaves', async () => {
-    const context = await analyze('');
-    assert.deepStrictEqual(findHazards('minifyCSS', context, '<style>p { color: red }</style><p style="margin: 0 ">a</p>', '<style>p{color:red}</style><p style="margin:0">a</p>'), []);
-    assert.deepStrictEqual(findHazards('minifyCSS', context, '<style>@scope (.poem) { white-space: pre-line }</style><p>a  b</p>', '<style>@scope (.poem) { white-space: pre-line }</style><p>a b</p>'), []);
-  });
-
   test('Flags removed comments that look meaningful', async () => {
     const context = await analyze('');
     const hazards = findHazards('removeComments', context, '<!-- ko text: a --><!-- /ko --><!-- plain -->', '');
@@ -235,6 +252,67 @@ describe('`findHazards`', () => {
     const hazards = findHazards('removeEmptyElements', context, '<div class="slot"></div><span class="other"></span>', '');
     assert.strictEqual(levels(hazards, 'risk').length, 1);
     assert.match(hazards[0]?.message ?? '', /slot/);
+  });
+
+  test('Flags IDs removed from merged elements that scripts name or select on', async () => {
+    const before = '<style id="a-css">a{}</style><style id="b-css">b{}</style>';
+    const after = '<style>a{}b{}</style>';
+    const named = findHazards('mergeRemovingIDs', await analyze('<script>document.getElementById("b-css").remove()</script>'), before, after);
+    assert.match(levels(named, 'risk')[0]?.message ?? '', /`b-css`/);
+    assert.doesNotMatch(levels(named, 'risk')[0]?.message ?? '', /a-css/);
+    const selected = findHazards('mergeRemovingIDs', await analyze('<script>document.querySelectorAll("style[id$=css]")</script>'), before, after);
+    assert.match(levels(selected, 'risk')[0]?.message ?? '', /`id`/);
+    assert.deepStrictEqual(findHazards('mergeRemovingIDs', await analyze('<script>document.getElementById("main")</script>'), before, after), []);
+  });
+
+  test('Flags empty IDs removed from merged elements where `id` attributes are selected on', async () => {
+    const context = await analyze('<script>document.querySelectorAll("style[id]")</script>');
+    assert.strictEqual(levels(findHazards('mergeRemovingIDs', context, '<style id="">a{}</style><style id="">b{}</style>', '<style>a{}b{}</style>'), 'risk').length, 1);
+  });
+
+  test('Flags IDs removed from merged elements that style sheets select on, including linked and imported ones', async () => {
+    const before = '<style id="a-css">a{}</style><style id="b-css">b{}</style>';
+    const after = '<style>a{}b{}</style>';
+    const resources = { 'main.css': '@import "more.css";', '/more.css': '#b-css ~ p { color: red }' };
+    for (const context of [await analyze('<style>#b-css ~ p { color: red }</style>'), await analyze('<link rel=stylesheet href=main.css>', resources)]) {
+      const hazards = levels(findHazards('mergeRemovingIDs', context, before, after), 'risk');
+      assert.strictEqual(hazards.length, 1);
+      assert.match(hazards[0]?.message ?? '', /`b-css`/);
+      assert.doesNotMatch(hazards[0]?.message ?? '', /a-css/);
+    }
+  });
+
+  test('Notes IDs removed from merged elements where linked or imported style sheets cannot be read', async () => {
+    const before = '<style id="a-css">a{}</style><style id="b-css">b{}</style>';
+    const context = await analyze('<link rel=stylesheet href=https://cdn.example/a.css><link rel=stylesheet href=main.css>', { 'main.css': '@import "gone.css";' });
+    const hazards = findHazards('mergeRemovingIDs', context, before, '<style>a{}b{}</style>');
+    assert.deepStrictEqual(hazards, [{ level: 'note', message: 'Removes IDs that unread style sheets may select on (/gone.css, https://cdn.example/a.css)' }]);
+    assert.deepStrictEqual(findHazards('mergeRemovingIDs', context, before, before.replace('a{}', 'a{color:red}')), []);
+  });
+
+  test('Flags IDs removed from merged elements regardless of case in quirks mode only', async () => {
+    const before = '<body><style id="b-css">a{}</style><style>#B-CSS ~ button:hover{color:red}</style><button>Go</button></body>';
+    const after = '<body><style>a{}#B-CSS ~ button:hover{color:red}</style><button>Go</button></body>';
+    for (const context of [await analyze(before), await analyze('<script>document.querySelector("#B-CSS")</script>')]) {
+      assert.match(levels(findHazards('mergeRemovingIDs', context, before, after), 'risk')[0]?.message ?? '', /`b-css`/);
+      assert.deepStrictEqual(findHazards('mergeRemovingIDs', context, `<!doctype html>${before}`, `<!doctype html>${after}`), []);
+    }
+  });
+
+  test('Ignores case of ASCII letters only when matching removed IDs in quirks mode', async () => {
+    const before = '<style id="ä-css">a{}</style><style>#Ä-css ~ p{color:red}</style>';
+    assert.deepStrictEqual(findHazards('mergeRemovingIDs', await analyze(before), before, '<style>a{}#Ä-css ~ p{color:red}</style>'), []);
+  });
+
+  test('Flags IDs removed from merged elements that scripts name with escapes', async () => {
+    const context = await analyze('<script>document.getElementById("\\u0062-css")</script>');
+    assert.match(levels(findHazards('mergeRemovingIDs', context, '<style id="b-css">b{}</style>', '<style>b{}</style>'), 'risk')[0]?.message ?? '', /`b-css`/);
+  });
+
+  test('Flags scripts merged by removing IDs where scripts use `document.currentScript`, but not style sheets', async () => {
+    const context = await analyze('<script>document.currentScript.remove()</script>');
+    assert.strictEqual(levels(findHazards('mergeRemovingIDs', context, '<script id=a>a()</script><script id=b>b()</script>', '<script>a();b()</script>'), 'check').length, 1);
+    assert.deepStrictEqual(findHazards('mergeRemovingIDs', context, '<style id=a>a{}</style><style id=b>b{}</style>', '<style>a{}b{}</style>'), []);
   });
 
   test('Flags style rules removed for classes that scripts name', async () => {

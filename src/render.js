@@ -35,7 +35,7 @@ import { differencesOutside, looksSame } from './screenshots.js';
 /** @typedef {{width: number, height: number}} Viewport */
 /** @typedef {{path: string, x: number, y: number, width: number, height: number}} Box */
 /** @typedef {{shot: Buffer, text: string, errors: string[], blocked: string[], failed: string[], boxes: Box[]}} Capture */
-/** @typedef {{status: number, headers: Record<string, string>, body: Buffer} | null} Stored */
+/** @typedef {{status: number, headers: Record<string, string>, body: Buffer, cookiesSent: import('playwright').Cookie[], cookiesSet: import('playwright').Cookie[]} | null} Stored `cookiesSet`: including by redirects */
 
 // @@ Probe a higher or core-based default, weighing speed against memory and inconclusive renders
 export const CONCURRENCY_DEFAULT = 4;
@@ -329,6 +329,42 @@ export function createLimit(limit) {
   };
 }
 
+/** @param {import('playwright').Cookie} cookie */
+const describeCookie = ({ name, value, domain, path: pathCookie }) => JSON.stringify([name, value, domain, pathCookie]);
+
+/**
+ * Cookies added or changed, including those only renewed
+ * @param {import('playwright').Cookie[]} before
+ * @param {import('playwright').Cookie[]} after
+ */
+function changedCookies(before, after) {
+  /** @param {import('playwright').Cookie} cookie */
+  const describe = (cookie) => `${describeCookie(cookie)} ${cookie.expires}`;
+  const known = new Set(before.map(describe));
+  return after.filter((cookie) => !known.has(describe(cookie)));
+}
+
+/**
+ * The value of the cookie that the given one would replace, if any
+ * @param {import('playwright').Cookie[]} cookies
+ * @param {import('playwright').Cookie} cookie
+ */
+const valueReplaced = (cookies, { name, domain, path: pathCookie }) => cookies.find((item) => item.name === name && item.domain === domain && item.path === pathCookie)?.value;
+
+/**
+ * Whether two sets of cookies are the same for the given hosts
+ * @param {import('playwright').Cookie[]} first
+ * @param {import('playwright').Cookie[]} second
+ * @param {string[]} hosts
+ */
+function sameCookies(first, second, hosts) {
+  const [a, b] = [first, second].map((cookies) => cookies.filter(({ domain }) => {
+    const base = domain.replace(/^\./, '');
+    return hosts.some((host) => host === base || host.endsWith(`.${base}`));
+  }).map(describeCookie).sort().join());
+  return a === b;
+}
+
 /**
  * A renderer using the first browser that starts, or, where none does, why not
  * @param {{viewports?: Viewport[], timeout?: number, browsers?: Browser[], concurrency?: number, followLinks?: boolean, allowShift?: number}} [settings] `concurrency`: pages rendered at once; `followLinks`: as for `serve`; `allowShift`: pixels elements may move or change size by, where nothing else differs
@@ -364,6 +400,7 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
   if (!browser || !serverBrowser) {
     return { renderer: null, reason: `No browser found (${browsers.map(({ name }) => name).join(', ')})—\`npx playwright install chromium\` downloads Chromium`, missing: true };
   }
+  const playwrightLoaded = playwright;
   const browserOpen = browser;
   const serverOpen = serverBrowser;
   const answered = createGuard(timeout);
@@ -379,6 +416,38 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
   // Files from elsewhere (e.g., CDNs), fetched once, for all loads to get the same
   /** @type {Map<string, Promise<Stored>>} */
   const stored = new Map();
+  // Opening, or open while they fetch, for closing to end them
+  /** @type {Set<Promise<import('playwright').APIRequestContext>>} */
+  const fetching = new Set();
+  let closing = false;
+
+  /**
+   * Fetches a file on its own rather than in the context of the page requesting it, as responses
+   * end with their context, while files are for all loads
+   * @param {import('playwright').Request} request
+   * @param {import('playwright').Cookie[]} cookies Of the page requesting it
+   * @returns {Promise<Stored>}
+   */
+  async function fetchFile(request, cookies) {
+    const opening = playwrightLoaded.request.newContext({ storageState: { cookies, origins: [] } });
+    fetching.add(opening);
+    try {
+      const requests = await opening;
+      if (closing) return null;
+      const response = await requests.fetch(request, { timeout });
+      return {
+        status: response.status(),
+        headers: Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !HEADERS_TRANSFER.has(name))),
+        body: await response.body(),
+        cookiesSent: cookies,
+        cookiesSet: changedCookies(cookies, (await requests.storageState()).cookies)
+      };
+    } finally {
+      fetching.delete(opening);
+      // Frees the response, too
+      await opening.then((requests) => requests.dispose()).catch(() => {});
+    }
+  }
 
   /** @param {import('./pages.js').Page} page */
   async function urlOf(page) {
@@ -425,22 +494,36 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
         tab.on('requestfailed', (request) => { if (TYPES_FAILING.has(request.resourceType())) failed.push(request.url()); });
         // Before the page’s route, which, added later, takes precedence
         await answered(() => tab.route((target) => /^https?:$/.test(target.protocol) && target.origin !== urlRequested.origin, async (route) => {
-          const request = route.request();
-          if (request.method() !== 'GET') return route.continue();
-          // By origin, too, as answers may depend on it (e.g., CORS headers)
-          const origin = await request.headerValue('origin');
-          const key = origin ? `${origin} ${request.url()}` : request.url();
-          let pending = stored.get(key);
-          if (!pending) {
-            pending = route.fetch({ timeout }).then(async (response) => ({
-              status: response.status(),
-              headers: Object.fromEntries(Object.entries(response.headers()).filter(([name]) => !HEADERS_TRANSFER.has(name))),
-              body: await response.body()
-            }), () => null);
-            stored.set(key, pending);
+          try {
+            const request = route.request();
+            if (request.method() !== 'GET') return await route.continue();
+            // By origin, too, as answers may depend on it (e.g., CORS headers)
+            const origin = await request.headerValue('origin');
+            const key = origin ? `${origin} ${request.url()}` : request.url();
+            // Read before anything is stored, as this fails where the page has closed
+            const cookies = await context.cookies();
+            let pending = stored.get(key);
+            if (!pending) {
+              pending = fetchFile(request, cookies).catch(() => null);
+              stored.set(key, pending);
+            }
+            const response = await pending;
+            if (!response) return await route.abort('failed');
+            const { cookiesSent, cookiesSet, ...answer } = response;
+            // As the browser only sees the last response, not redirects, but not where the load has
+            // other cookies than the one the file was fetched for, and so may have another session
+            const hosts = [new URL(request.url()).hostname, ...cookiesSet.map(({ domain }) => domain.replace(/^\./, ''))];
+            if (cookiesSet.length && sameCookies(cookies, cookiesSent, hosts)) {
+              // Nor where the load’s cookies changed while the file was loading
+              const cookiesNow = await context.cookies();
+              const cookiesFitting = cookiesSet.filter((cookie) => valueReplaced(cookiesNow, cookie) === valueReplaced(cookies, cookie));
+              if (cookiesFitting.length) await context.addCookies(cookiesFitting).catch(() => {});
+            }
+            await route.fulfill(answer);
+          } catch {
+            // The page may have closed in the meantime
+            await route.abort('failed').catch(() => {});
           }
-          const response = await pending;
-          return response ? route.fulfill(response) : route.abort('failed');
         }));
         await answered(() => tab.route((target) => target.href === urlRequested.href, (route) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html })));
         await tab.goto(url, { waitUntil: 'load', timeout });
@@ -589,6 +672,7 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
         return verdict;
       },
       async close() {
+        closing = true;
         try {
           await answered(async () => {
             // Contexts first, as a browser waits for pages that stopped responding (Chrome: 30 s)
@@ -598,7 +682,11 @@ export async function createRenderer({ viewports = VIEWPORTS_DEFAULT, timeout = 
         } catch {
           await serverOpen.kill();
         } finally {
-          await Promise.all([...servers.values()].map(async (server) => (await server).close()));
+          // Each regardless of whether others fail
+          await Promise.allSettled([
+            ...[...fetching].map(async (opening) => (await opening).dispose()),
+            ...[...servers.values()].map(async (server) => (await server).close())
+          ]);
         }
       }
     }

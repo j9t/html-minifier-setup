@@ -1,4 +1,4 @@
-// What a page’s own scripts and style sheets rely on that an option may change—found by comparing
+// What a page’s own style sheets and scripts rely on that an option may change—found by comparing
 // output with and without the option, and matching what changed against what the page references
 
 import { transform, transformStyleAttribute } from 'lightningcss';
@@ -15,7 +15,9 @@ import { parse } from 'parse5';
  * @prop {Set<string>} scriptStrings Words in string literals of scripts and event handlers
  * @prop {string} scriptText
  * @prop {string[]} scriptsUnread Script URLs that couldn’t be read
+ * @prop {string[]} stylesUnread Style sheet URLs that couldn’t be read, including imported ones
  * @prop {Set<string>} attributeRefs Attribute names that style sheets select on or scripts query
+ * @prop {Set<string>} idRefs IDs that style sheets select on
  * @prop {(CssRule & {text: string})[]} whitespaceRules Rules that keep whitespace, outside `pre` and `textarea`
  */
 
@@ -37,6 +39,8 @@ const MAX_PER_KIND = 3;
 const MODES = { 'quirks': 'quirks mode', 'limited-quirks': 'almost standards mode', 'no-quirks': 'standards mode' };
 const RE_STRING_LITERAL = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 const RE_WORD = /[\w-]+/g;
+// Names as CSS allows them, including non-ASCII characters
+const RE_NAME = /[\w\u0080-\uFFFF-]+/g;
 // What separates classes in HTML, unlike JavaScript’s `\s`, which includes no-break spaces
 const RE_WHITESPACE_ASCII = /[ \t\n\f\r]+/;
 // URLs that, unquoted, may hold braces
@@ -117,6 +121,16 @@ function removed(before, after) {
   for (const key of after) counts.set(key, (counts.get(key) ?? 0) - 1);
   return [...counts].filter(([, count]) => count > 0).map(([key]) => key);
 }
+
+/**
+ * Turns class names and IDs into what selectors tell them apart by: in quirks mode, regardless of
+ * the case of ASCII letters
+ * @param {string} html Page whose mode counts
+ * @returns {(name: string) => string}
+ */
+const foldFor = (html) => String(parse(html).mode) === 'quirks'
+  ? (name) => name.replace(/[A-Z]+/g, (letters) => letters.toLowerCase())
+  : (name) => name;
 
 /**
  * Text of a JavaScript string literal, with escapes decoded
@@ -288,29 +302,15 @@ function readStyles(css) {
 }
 
 /**
- * The first problem Lightning CSS has reading CSS, which, recovering, it drops
- * @param {string} css
- * @param {boolean} inAttribute
- */
-function problemReading(css, inAttribute) {
-  try {
-    const { warnings } = inAttribute
-      ? transformStyleAttribute({ code: Buffer.from(css), errorRecovery: true })
-      : transform({ filename: 'style.css', code: Buffer.from(css), errorRecovery: true });
-    return warnings[0]?.message;
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err);
-  }
-}
-
-/**
  * Rules that some element may match, judged by the tag, classes, IDs, and attributes of the last
  * compound of each selector—erring toward a match
  * @template {CssRule} T
  * @param {T[]} rules
- * @param {Element[]} elements
+ * @param {string} html
  */
-function rulesMatching(rules, elements) {
+function rulesMatching(rules, html) {
+  const elements = elementsOf(html);
+  const fold = foldFor(html);
   /** @type {Map<CssRule, Set<Element>>} */
   const matched = new Map();
   /**
@@ -328,8 +328,8 @@ function rulesMatching(rules, elements) {
     const fits = (component, element) => {
       switch (component.type) {
         case 'type': return element.tagName.toLowerCase() === component.name.toLowerCase();
-        case 'class': return (attr(element, 'class') ?? '').split(RE_WHITESPACE_ASCII).includes(component.name);
-        case 'id': return attr(element, 'id') === component.name;
+        case 'class': return fold(attr(element, 'class') ?? '').split(RE_WHITESPACE_ASCII).includes(fold(component.name));
+        case 'id': return fold(attr(element, 'id') ?? '') === fold(component.name);
         case 'attribute': return element.attrs.some((item) => item.name === component.name.toLowerCase());
         case 'nesting': return !rule.parent || matching(rule.parent).has(element);
         default: return true;
@@ -343,7 +343,7 @@ function rulesMatching(rules, elements) {
 }
 
 /**
- * Collects what a page’s scripts and style sheets reference
+ * Collects what a page’s style sheets and scripts reference
  * @param {import('./pages.js').Page} page
  * @returns {Promise<PageContext>}
  */
@@ -352,10 +352,14 @@ export async function analyzePage(page) {
   const scripts = [];
   /** @type {string[]} */
   const scriptsUnread = [];
+  /** @type {Set<string>} */
+  const stylesUnread = new Set();
   /** @type {CssRule[]} */
   const rules = [];
   /** @type {Set<string>} */
   const attributeRefs = new Set();
+  /** @type {Set<string>} */
+  const idRefs = new Set();
   /** @type {Promise<void>[]} */
   const pending = [];
   /** @type {Set<string>} */
@@ -369,7 +373,10 @@ export async function analyzePage(page) {
   const addStyles = (css, base) => {
     const styles = readStyles(css);
     rules.push(...styles.rules);
-    for (const name of namesOf(styles.rules)) if (name.startsWith('[')) attributeRefs.add(name.slice(1).toLowerCase());
+    for (const name of namesOf(styles.rules)) {
+      if (name.startsWith('[')) attributeRefs.add(name.slice(1).toLowerCase());
+      if (name.startsWith('#')) idRefs.add(name.slice(1));
+    }
     for (const ref of styles.imports) {
       let target;
       try {
@@ -379,8 +386,13 @@ export async function analyzePage(page) {
       }
       if (imported.has(target)) continue;
       imported.add(target);
-      pending.push(page.load(target).then((sheet) => { if (sheet) addStyles(sheet.text, sheet.ref); }));
+      loadStyles(target);
     }
+  };
+
+  /** @param {string} ref */
+  const loadStyles = (ref) => {
+    pending.push(page.load(ref).then((sheet) => { sheet ? addStyles(sheet.text, sheet.ref) : stylesUnread.add(ref); }));
   };
 
   for (const element of elementsOf(page.html)) {
@@ -408,7 +420,7 @@ export async function analyzePage(page) {
       addStyles(textOf(element), null);
     } else if (element.tagName === 'link' && /(?:^|\s)stylesheet(?:\s|$)/i.test(attr(element, 'rel') ?? '')) {
       const href = attr(element, 'href');
-      if (href) pending.push(page.load(href).then((sheet) => { if (sheet) addStyles(sheet.text, sheet.ref); }));
+      if (href) loadStyles(href);
     }
   }
   // Imports add to what is pending while it settles
@@ -419,15 +431,20 @@ export async function analyzePage(page) {
   const scriptStrings = new Set();
   for (const literal of scriptText.matchAll(RE_STRING_LITERAL)) {
     const content = literal[2] ?? '';
-    // Words, and what whitespace separates, for names like `md:open`
-    for (const word of [...content.match(RE_WORD) ?? [], ...content.split(RE_WHITESPACE_ASCII)]) if (word) scriptStrings.add(word);
+    // Words, and what whitespace separates, for names like `md:open`, as written and decoded
+    for (const text of new Set([content, unescapeJs(content)])) {
+      for (const word of [...text.match(RE_WORD) ?? [], ...text.match(RE_NAME) ?? [], ...text.split(RE_WHITESPACE_ASCII)]) if (word) scriptStrings.add(word);
+      for (const match of text.matchAll(RE_ATTRIBUTE_SELECTOR)) attributeRefs.add((match[1] ?? '').toLowerCase());
+    }
     // Names in selectors, as in `querySelector('.md\\:open')`, decoded as in style sheets
     if (content.includes('\\')) {
-      for (const name of namesOf(readStyles(`${unescapeJs(content)}{}`).rules)) if (!name.startsWith('[')) scriptStrings.add(name.slice(1));
+      for (const name of namesOf(readStyles(`${unescapeJs(content)}{}`).rules)) {
+        if (name.startsWith('[')) attributeRefs.add(name.slice(1).toLowerCase());
+        else scriptStrings.add(name.slice(1));
+      }
     }
-    for (const match of content.matchAll(RE_ATTRIBUTE_SELECTOR)) attributeRefs.add((match[1] ?? '').toLowerCase());
   }
-  for (const match of scriptText.matchAll(RE_ATTRIBUTE_CALL)) attributeRefs.add((match[1] ?? '').toLowerCase());
+  for (const match of unescapeJs(scriptText).matchAll(RE_ATTRIBUTE_CALL)) attributeRefs.add((match[1] ?? '').toLowerCase());
 
   /** @type {(CssRule & {text: string})[]} */
   const whitespaceRules = [];
@@ -437,7 +454,7 @@ export async function analyzePage(page) {
     whitespaceRules.push({ ...rule, text: `${clip(rule.selector, 40)} { ${kept} }` });
   }
 
-  return { scriptStrings, scriptText, scriptsUnread: scriptsUnread.sort(), attributeRefs, whitespaceRules };
+  return { scriptStrings, scriptText, scriptsUnread: scriptsUnread.sort(), stylesUnread: [...stylesUnread].sort(), attributeRefs, idRefs, whitespaceRules };
 }
 
 /**
@@ -454,27 +471,9 @@ export function findHazards(name, context, before, after) {
   const hazards = [];
 
   if (OPTIONS_WHITESPACE.has(name) && context.whitespaceRules.length) {
-    const elements = elementsOf(before);
-    const applying = rulesMatching(context.whitespaceRules, elements);
+    const applying = rulesMatching(context.whitespaceRules, before);
     if (applying.length) {
       hazards.push({ level: 'check', message: `Collapses whitespace that CSS keeps (${applying.slice(0, 2).map((rule) => rule.text).join('; ')})` });
-    }
-  }
-
-  // @@ Drop once HTML Minifier >5.5.3 is required, which keeps CSS Lightning CSS can’t fully read
-  if (name === 'minifyCSS') {
-    /** @param {string} html */
-    const styles = (html) => elementsOf(html).flatMap((element) => [
-      ...element.tagName === 'style' ? [JSON.stringify([false, textOf(element)])] : [],
-      ...element.attrs.filter((item) => item.name === 'style').map((item) => JSON.stringify([true, item.value]))
-    ]);
-    let count = 0;
-    for (const key of removed(styles(before), styles(after))) {
-      const [inAttribute, css] = /** @type {[boolean, string]} */ (JSON.parse(key));
-      const problem = problemReading(css, inAttribute);
-      if (problem && count++ < MAX_PER_KIND) {
-        hazards.push({ level: 'check', message: `Minifies CSS that Lightning CSS can’t fully read, which it drops (${problem}): ${clip(css.trim().replace(/\s+/g, ' '), 40)}` });
-      }
     }
   }
 
@@ -507,10 +506,12 @@ export function findHazards(name, context, before, after) {
     /** @param {string} html */
     const signatures = (html) => elementsOf(html).map((element) => JSON.stringify([element.tagName, attr(element, 'id') ?? '', attr(element, 'class') ?? '']));
     const gone = removed(signatures(before), signatures(after));
+    const fold = foldFor(before);
+    const known = new Set([...context.scriptStrings].map(fold));
     let count = 0;
     for (const signature of gone) {
       const [tag, id, classes] = /** @type {[string, string, string]} */ (JSON.parse(signature));
-      const named = [id, ...classes.split(RE_WHITESPACE_ASCII)].filter((token) => token && context.scriptStrings.has(token));
+      const named = [id, ...classes.split(RE_WHITESPACE_ASCII)].filter((token) => token && known.has(fold(token)));
       if (named.length && count++ < MAX_PER_KIND) {
         const shown = `<${tag}${id ? ` id="${id}"` : ''}${classes ? ` class="${clip(classes, 30)}"` : ''}>`;
         hazards.push({ level: 'risk', message: `Removes empty ${shown}, which scripts may fill (${named.map((token) => `\`${token}\``).join(', ')})` });
@@ -525,7 +526,9 @@ export function findHazards(name, context, before, after) {
     /** @param {string} html */
     const tokens = (html) => [...new Set(elementsOf(html).filter((element) => element.tagName === 'style').flatMap((element) => namesOf(readStyles(textOf(element)).rules).filter((token) => !token.startsWith('['))))];
     const gone = removed(tokens(before), tokens(after));
-    const named = gone.filter((token) => context.scriptStrings.has(token.slice(1)));
+    const fold = foldFor(before);
+    const known = new Set([...context.scriptStrings].map(fold));
+    const named = gone.filter((token) => known.has(fold(token.slice(1))));
     if (named.length) {
       hazards.push({ level: 'risk', message: `Removes rules for ${named.slice(0, MAX_PER_KIND).map((token) => `\`${token}\``).join(', ')}, which scripts name and may add` });
     }
@@ -552,7 +555,32 @@ export function findHazards(name, context, before, after) {
     }
   }
 
-  if (name === 'mergeScripts' && /\bcurrentScript\b/.test(context.scriptText)) {
+  if (name === 'mergeRemovingIDs') {
+    /** @param {string} html */
+    const ids = (html) => elementsOf(html).flatMap((element) => element.tagName === 'script' || element.tagName === 'style' ? attr(element, 'id') ?? [] : []);
+    const gone = removed(ids(before), ids(after));
+    const fold = foldFor(before);
+    for (const [refs, use] of /** @type {const} */ ([[context.scriptStrings, 'scripts name and may look up'], [context.idRefs, 'style sheets select on']])) {
+      const known = new Set([...refs].map(fold));
+      const named = gone.filter((id) => known.has(fold(id)));
+      if (named.length) {
+        hazards.push({ level: 'risk', message: `Removes the ID${named.length === 1 ? '' : 's'} ${named.slice(0, MAX_PER_KIND).map((id) => `\`${id}\``).join(', ')}, which ${use}` });
+      }
+    }
+    if (gone.length && context.attributeRefs.has('id')) {
+      hazards.push({ level: 'risk', message: 'Removes `id` attributes, which style sheets or scripts select on' });
+    }
+    if (gone.length && context.scriptsUnread.length) {
+      hazards.push({ level: 'note', message: `Removes IDs that unread scripts may look up (${clip(context.scriptsUnread.join(', '))})` });
+    }
+    if (gone.length && context.stylesUnread.length) {
+      hazards.push({ level: 'note', message: `Removes IDs that unread style sheets may select on (${clip(context.stylesUnread.join(', '))})` });
+    }
+  }
+
+  /** @param {string} html */
+  const countScripts = (html) => elementsOf(html).filter((element) => element.tagName === 'script').length;
+  if ((name === 'mergeScripts' || name === 'mergeRemovingIDs') && /\bcurrentScript\b/.test(context.scriptText) && countScripts(after) < countScripts(before)) {
     hazards.push({ level: 'check', message: 'Scripts use `document.currentScript`, which merging changes' });
   }
 

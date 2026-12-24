@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import playwright from 'playwright';
 import { createPage, loadPages } from '../src/pages.js';
 import { combineOriginals, createGuard, createLimit, createRenderer, playwrightCli, regionsMoved, serve, shiftOf } from '../src/render.js';
 
@@ -98,7 +99,7 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
     assert.match(verdict.reasons.join(), /script error/i);
   });
 
-  test('Doesn’t compare text that differs between loads of the original', async () => {
+  test('Does not compare text that differs between loads of the original', async () => {
     const page = createPage({ id: 'd.html', html: '<!doctype html><p style="color: transparent">x</p><script>document.querySelector("p").textContent = Math.random()</script>' });
     const verdict = await r.compare(page, page.html);
     assert.strictEqual(verdict.equal, true);
@@ -106,7 +107,7 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
     assert.match(verdict.notes.join(), /Text differs between loads/);
   });
 
-  test('Doesn’t compare screenshots that differ between loads of the original, finding the comparison partial', async () => {
+  test('Does not compare screenshots that differ between loads of the original, finding the comparison partial', async () => {
     const page = createPage({ id: 'd2.html', html: '<!doctype html><p>x</p><script>document.body.style.background = `hsl(${Math.random() * 360} 50% 50%)`</script>' });
     const verdict = await r.compare(page, page.html);
     assert.strictEqual(verdict.equal, true);
@@ -369,6 +370,192 @@ describe('`createRenderer`', { skip: renderer ? false : `No browser: ${reason}` 
       assert.strictEqual(verdict.equal, true);
       assert.strictEqual(requests['/a.css'], 1);
       assert.deepStrictEqual(verdict.failed, [`http://127.0.0.1:${port}/missing.css`]);
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Sends cookies of other origins within a load, but not to other loads', async () => {
+    /** @type {Record<string, string | undefined>} */
+    const cookies = {};
+    const server = http.createServer((request, response) => {
+      cookies[request.url ?? ''] = request.headers.cookie;
+      response.writeHead(200, { 'content-type': 'text/css', ...request.url === '/first.css' ? { 'set-cookie': 'session=1; Path=/' } : {} }).end('p { color: red }');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      /** @param {string} name */
+      const link = (name) => `<link rel=stylesheet href=http://127.0.0.1:${port}/${name}.css>`;
+      // One after the other, as scripts wait for style sheets
+      const first = `<!doctype html>${link('first')}<script>document.write('${link('same')}')</script><p>a</p>`;
+      await r.compare(createPage({ id: 'first.html', html: first }), `${first}<!-- changed -->`);
+      const other = `<!doctype html>${link('other')}<p>a</p>`;
+      await r.compare(createPage({ id: 'other.html', html: other }), `${other}<!-- changed -->`);
+      assert.deepStrictEqual(cookies, { '/first.css': undefined, '/same.css': 'session=1', '/other.css': undefined });
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Keeps cookies that redirects of other origins set, for each load getting the file', async () => {
+    /** @type {Record<string, string | undefined>} */
+    const cookies = {};
+    const server = http.createServer((request, response) => {
+      cookies[request.url ?? ''] = request.headers.cookie;
+      if (request.url === '/moved.css') {
+        response.writeHead(302, { 'location': '/target.css', 'set-cookie': 'session=1; Path=/' }).end();
+      } else {
+        response.writeHead(200, { 'content-type': 'text/css' }).end('p { color: red }');
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      /** @param {string} name */
+      const link = (name) => `<link rel=stylesheet href=http://127.0.0.1:${port}/${name}.css>`;
+      // The second page gets the redirected file as stored
+      for (const name of ['first', 'second']) {
+        const html = `<!doctype html>${link('moved')}<script>document.write('${link(name)}')</script><p>a</p>`;
+        await r.compare(createPage({ id: `${name}.html`, html }), `${html}<!-- changed -->`);
+      }
+      assert.deepStrictEqual(cookies, { '/moved.css': undefined, '/target.css': 'session=1', '/first.css': 'session=1', '/second.css': 'session=1' });
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Does not fetch files from other origins after closing', async (t) => {
+    let requests = 0;
+    const server = http.createServer((request, response) => {
+      requests++;
+      response.writeHead(200, { 'content-type': 'text/css' }).end('p { color: red }');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    const { renderer: closing } = await createRenderer({ viewports: [{ width: 800, height: 600 }] });
+    assert.ok(closing);
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      const { promise: released, resolve: release } = Promise.withResolvers();
+      const newContext = playwright.request.newContext.bind(playwright.request);
+      const mocked = t.mock.method(playwright.request, 'newContext', async (/** @type {Parameters<typeof newContext>} */ ...args) => {
+        const context = await newContext(...args);
+        await released;
+        return context;
+      });
+      // Requested without holding up loading
+      const html = `<!doctype html><p>a</p><script>addEventListener("load", () => { new Image().src = "http://127.0.0.1:${port}/a"; })</script>`;
+      await closing.compare(createPage({ id: 'closing.html', html }), `${html}<!-- changed -->`);
+      assert.strictEqual(mocked.mock.callCount(), 1);
+      const closed = closing.close();
+      // Long enough for closing to finish, where it doesn’t wait
+      await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 1000))]);
+      release(undefined);
+      await closed;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.strictEqual(requests, 0);
+    } finally {
+      await closing.close().catch(() => {});
+      server.close();
+    }
+  });
+
+  test('Keeps cookies from redirects from replacing those a load has', async () => {
+    /** @type {Record<string, string | undefined>} */
+    const cookies = {};
+    const server = http.createServer((request, response) => {
+      cookies[request.url ?? ''] = request.headers.cookie;
+      if (request.url === '/moved.css') {
+        response.writeHead(302, { 'location': '/target.css', 'set-cookie': 'session=1; Path=/' }).end();
+      } else {
+        response.writeHead(200, { 'content-type': 'text/css', ...request.url === '/own.css' ? { 'set-cookie': 'session=2; Path=/' } : {} }).end('p { color: red }');
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      /** @param {string} name */
+      const link = (name) => `<link rel=stylesheet href=http://127.0.0.1:${port}/${name}.css>`;
+      // One after the other, as scripts wait for style sheets
+      const pages = { 'plain': ['moved', 'after-moved'], 'session': ['own', 'moved', 'after-own'] };
+      for (const [name, files] of Object.entries(pages)) {
+        const html = `<!doctype html>${files.map((file) => `<script>document.write('${link(file)}')</script>`).join('')}<p>a</p>`;
+        await r.compare(createPage({ id: `${name}.html`, html }), `${html}<!-- changed -->`);
+      }
+      assert.strictEqual(cookies['/after-moved.css'], 'session=1');
+      assert.strictEqual(cookies['/after-own.css'], 'session=2');
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Keeps cookies set while a redirected file loads, along with others the redirect sets', async () => {
+    /** @type {Record<string, string | undefined>} */
+    const cookies = {};
+    const server = http.createServer((request, response) => {
+      cookies[request.url ?? ''] = request.headers.cookie;
+      if (request.url === '/moved.css') {
+        setTimeout(() => response.writeHead(302, { 'location': '/target.css', 'set-cookie': ['session=1; Path=/', 'other=1; Path=/'] }).end(), 800);
+      } else {
+        response.writeHead(200, { 'content-type': 'text/css', ...request.url === '/own.css' ? { 'set-cookie': 'session=2; Path=/' } : {} }).end('p { color: red }');
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      /** @param {string} name */
+      const link = (name) => `<link rel=stylesheet href=http://127.0.0.1:${port}/${name}.css>`;
+      const html = `<!doctype html>${link('moved')}${link('own')}<script>document.write('${link('after')}')</script><p>a</p>`;
+      await r.compare(createPage({ id: 'pending.html', html }), `${html}<!-- changed -->`);
+      assert.deepStrictEqual(cookies['/after.css']?.split('; ').sort(), ['other=1', 'session=2']);
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Keeps cookies that redirects renew', async () => {
+    /** @type {Record<string, string | undefined>} */
+    const cookies = {};
+    const server = http.createServer((request, response) => {
+      cookies[request.url ?? ''] = request.headers.cookie;
+      if (request.url === '/moved.css') {
+        response.writeHead(302, { 'location': '/target.css', 'set-cookie': 'session=1; Path=/; Max-Age=1000' }).end();
+      } else {
+        const headers = { 'content-type': 'text/css', ...request.url === '/own.css' ? { 'set-cookie': 'session=1; Path=/; Max-Age=2' } : {} };
+        setTimeout(() => response.writeHead(200, headers).end('p { color: red }'), request.url === '/slow.css' ? 2500 : 0);
+      }
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      // One after the other, as scripts wait for style sheets
+      const html = `<!doctype html>${['own', 'moved', 'slow', 'after'].map((name) => `<script>document.write('<link rel=stylesheet href=http://127.0.0.1:${port}/${name}.css>')</script>`).join('')}<p>a</p>`;
+      await r.compare(createPage({ id: 'renewed.html', html }), `${html}<!-- changed -->`);
+      assert.strictEqual(cookies['/moved.css'], 'session=1');
+      assert.strictEqual(cookies['/after.css'], 'session=1');
+    } finally {
+      server.close();
+    }
+  });
+
+  test('Fetches files from other origins for later loads, too, where the page first requesting them closes before they arrive', async () => {
+    let requests = 0;
+    const server = http.createServer((request, response) => {
+      requests++;
+      setTimeout(() => response.writeHead(200, { 'content-type': 'text/css' }).end('p { color: red }'), 1500);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      const url = `http://127.0.0.1:${port}/slow.css`;
+      // Requested without holding up loading
+      const early = `<!doctype html><p>a</p><script>addEventListener("load", () => { new Image().src = "${url}"; })</script>`;
+      await r.compare(createPage({ id: 'early.html', html: early }), `${early}<!-- changed -->`);
+      const late = `<!doctype html><link rel=stylesheet href=${url}><p>a</p>`;
+      const verdict = await r.compare(createPage({ id: 'late.html', html: late }), `${late}<!-- changed -->`);
+      assert.deepStrictEqual(verdict.failed, []);
+      assert.strictEqual(verdict.equal, true);
+      assert.strictEqual(requests, 1);
     } finally {
       server.close();
     }

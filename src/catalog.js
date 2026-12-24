@@ -10,7 +10,7 @@ import { presets as PRESETS } from 'html-minifier';
  * @typedef {object} Candidate
  * @prop {string} name
  * @prop {Record<string, unknown>} options What evaluating the candidate sets
- * @prop {string} [requires] Candidate that must be accepted for this one to take effect
+ * @prop {string[]} [requires] Candidates of which at least one must be in use for this one to take effect
  */
 
 /** @type {Candidate[]} */
@@ -37,10 +37,11 @@ export const CANDIDATES = [
   { name: 'sortAttributes', options: { sortAttributes: true } },
   { name: 'sortClassNames', options: { sortClassNames: true } },
   { name: 'useShortDoctype', options: { useShortDoctype: true } },
-  { name: 'collapseInlineTagWhitespace', options: { collapseInlineTagWhitespace: true }, requires: 'collapseWhitespace' },
-  { name: 'collapseNoBreakSpaces', options: { collapseNoBreakSpaces: true }, requires: 'collapseWhitespace' },
-  { name: 'trimCustomFragments', options: { trimCustomFragments: true }, requires: 'collapseWhitespace' },
-  { name: 'removeUnusedCSS', options: { removeUnusedCSS: true }, requires: 'minifyCSS' }
+  { name: 'collapseInlineTagWhitespace', options: { collapseInlineTagWhitespace: true }, requires: ['collapseWhitespace'] },
+  { name: 'collapseNoBreakSpaces', options: { collapseNoBreakSpaces: true }, requires: ['collapseWhitespace'] },
+  { name: 'mergeRemovingIDs', options: { mergeRemovingIDs: true }, requires: ['mergeStyles', 'mergeScripts'] },
+  { name: 'trimCustomFragments', options: { trimCustomFragments: true }, requires: ['collapseWhitespace'] },
+  { name: 'removeUnusedCSS', options: { removeUnusedCSS: true }, requires: ['minifyCSS'] }
 ];
 
 /**

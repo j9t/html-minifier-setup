@@ -135,7 +135,7 @@ describe('`projectOf`', () => {
     });
   });
 
-  test('Doesn’t look for a project beyond the repository of the input', async () => {
+  test('Does not look for a project beyond the repository of the input', async () => {
     await inDir({ 'package.json': '{}', 'site/.git/HEAD': '', 'site/index.html': '' }, async (dir) => {
       assert.strictEqual(projectOf(['site'], dir), path.join(dir, 'site'));
     });
@@ -208,7 +208,7 @@ describe('`offerSetup`', () => {
     });
   });
 
-  test('Doesn’t offer to install HTML Minifier where it is installed', async () => {
+  test('Does not offer to install HTML Minifier where it is installed', async () => {
     await inDir({ 'node_modules/html-minifier/package.json': PACKAGE_HM }, async (dir) => {
       const { ask, questions } = scripted([]);
       const logged = /** @type {string[]} */ ([]);

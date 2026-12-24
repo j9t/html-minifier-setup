@@ -151,7 +151,7 @@ describe('CLI', () => {
     });
   });
 
-  test('Doesn’t introduce itself where STDERR isn’t a terminal', async () => {
+  test('Does not introduce itself where STDERR isn’t a terminal', async () => {
     const { code, stderr } = await run([path.join(dirSite, 'index.html'), ...FLAGS]);
     assert.strictEqual(code, 0, stderr);
     assert.doesNotMatch(stderr, /This is HTML Minifier Setup/);

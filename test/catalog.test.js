@@ -21,13 +21,13 @@ describe('`catalog`', () => {
 
   test('Names only existing candidates as requirements', () => {
     for (const candidate of CANDIDATES) {
-      if (candidate.requires) assert.ok(names.includes(candidate.requires), candidate.name);
+      for (const requirement of candidate.requires ?? []) assert.ok(names.includes(requirement), candidate.name);
     }
   });
 
   test('Lists requirements before what requires them', () => {
     CANDIDATES.forEach((candidate, index) => {
-      if (candidate.requires) assert.ok(names.indexOf(candidate.requires) < index, candidate.name);
+      for (const requirement of candidate.requires ?? []) assert.ok(names.indexOf(requirement) < index, candidate.name);
     });
   });
 

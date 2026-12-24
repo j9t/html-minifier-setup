@@ -137,8 +137,8 @@ export function formatConfiguration(result, { preserved = {}, color = false } = 
   if (hasRecommendation(result)) {
     const recommended = `${paint('bold', 'Recommended configuration:', color)}\n${json(toConfig(result, preserved))}`;
     if (!found.length) return recommended;
-    const [them, verb] = found.length === 1 ? ['it', 'has'] : ['them', 'have'];
-    return `${recommended}\n\nThese pages ${verb} ${listAnd(found.map(({ name }) => `\`${name}\``))} in effect already. To keep ${them} so (e.g., when switching from another minifier), add ${them}—as ${found.length === 1 ? 'it changes' : 'they change'} nothing here, the checks can’t vouch for ${them}, so check ${them} on pages before minification.`;
+    const them = found.length === 1 ? 'it' : 'them';
+    return `${recommended}\n\nThese pages have ${listAnd(found.map(({ name }) => `\`${name}\``))} in effect already. To keep ${them} so (e.g., when switching from another minifier), add ${them}—as ${found.length === 1 ? 'it changes' : 'they change'} nothing here, the checks can’t vouch for ${them}, so check ${them} on pages before minification.`;
   }
   const rejected = result.evaluations.filter((evaluation) => evaluation.status === 'rejected');
   const shifts = rejected.map(shiftOnly);

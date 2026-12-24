@@ -106,7 +106,7 @@ describe('`formatReport`', () => {
     assert.match(little, /look minified already/);
   });
 
-  test('Doesn’t take options without effect for minification', () => {
+  test('Does not take options without effect for minification', () => {
     const plain = formatReport(resultOf(SIZES, [{ name: 'collapseWhitespace', status: 'accepted', savings: 40 }, { status: 'no-effect' }, { status: 'no-effect' }, { status: 'no-effect' }]));
     assert.doesNotMatch(plain, /minified already/);
   });
@@ -359,6 +359,11 @@ describe('`formatConfiguration`', () => {
     const text = formatConfiguration(result);
     assert.match(text, /^Recommended configuration:\n\{\n {2}"\$schema": .*,\n {2}"removeComments": true\n\}$/);
     assert.doesNotMatch(text, /in effect already/);
+  });
+
+  test('Names a single option in effect already alongside the recommended configuration', () => {
+    const text = formatConfiguration(resultOf(SIZES, [{ name: 'collapseWhitespace', status: 'accepted' }, { name: 'useShortDoctype', status: 'in-effect' }]));
+    assert.match(text, /These pages have `useShortDoctype` in effect already\. To keep it so .*, add it—as it changes nothing here/);
   });
 
   test('Names options in effect already alongside the recommended configuration', () => {
