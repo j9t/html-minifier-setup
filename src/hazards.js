@@ -123,6 +123,16 @@ function removed(before, after) {
 }
 
 /**
+ * Turns class names and IDs into what selectors tell them apart by: in quirks mode, regardless of
+ * the case of ASCII letters
+ * @param {string} html Page whose mode counts
+ * @returns {(name: string) => string}
+ */
+const foldFor = (html) => String(parse(html).mode) === 'quirks'
+  ? (name) => name.replace(/[A-Z]+/g, (letters) => letters.toLowerCase())
+  : (name) => name;
+
+/**
  * Text of a JavaScript string literal, with escapes decoded
  * @param {string} text
  */
@@ -296,9 +306,11 @@ function readStyles(css) {
  * compound of each selector—erring toward a match
  * @template {CssRule} T
  * @param {T[]} rules
- * @param {Element[]} elements
+ * @param {string} html
  */
-function rulesMatching(rules, elements) {
+function rulesMatching(rules, html) {
+  const elements = elementsOf(html);
+  const fold = foldFor(html);
   /** @type {Map<CssRule, Set<Element>>} */
   const matched = new Map();
   /**
@@ -316,8 +328,8 @@ function rulesMatching(rules, elements) {
     const fits = (component, element) => {
       switch (component.type) {
         case 'type': return element.tagName.toLowerCase() === component.name.toLowerCase();
-        case 'class': return (attr(element, 'class') ?? '').split(RE_WHITESPACE_ASCII).includes(component.name);
-        case 'id': return attr(element, 'id') === component.name;
+        case 'class': return fold(attr(element, 'class') ?? '').split(RE_WHITESPACE_ASCII).includes(fold(component.name));
+        case 'id': return fold(attr(element, 'id') ?? '') === fold(component.name);
         case 'attribute': return element.attrs.some((item) => item.name === component.name.toLowerCase());
         case 'nesting': return !rule.parent || matching(rule.parent).has(element);
         default: return true;
@@ -459,8 +471,7 @@ export function findHazards(name, context, before, after) {
   const hazards = [];
 
   if (OPTIONS_WHITESPACE.has(name) && context.whitespaceRules.length) {
-    const elements = elementsOf(before);
-    const applying = rulesMatching(context.whitespaceRules, elements);
+    const applying = rulesMatching(context.whitespaceRules, before);
     if (applying.length) {
       hazards.push({ level: 'check', message: `Collapses whitespace that CSS keeps (${applying.slice(0, 2).map((rule) => rule.text).join('; ')})` });
     }
@@ -495,10 +506,12 @@ export function findHazards(name, context, before, after) {
     /** @param {string} html */
     const signatures = (html) => elementsOf(html).map((element) => JSON.stringify([element.tagName, attr(element, 'id') ?? '', attr(element, 'class') ?? '']));
     const gone = removed(signatures(before), signatures(after));
+    const fold = foldFor(before);
+    const known = new Set([...context.scriptStrings].map(fold));
     let count = 0;
     for (const signature of gone) {
       const [tag, id, classes] = /** @type {[string, string, string]} */ (JSON.parse(signature));
-      const named = [id, ...classes.split(RE_WHITESPACE_ASCII)].filter((token) => token && context.scriptStrings.has(token));
+      const named = [id, ...classes.split(RE_WHITESPACE_ASCII)].filter((token) => token && known.has(fold(token)));
       if (named.length && count++ < MAX_PER_KIND) {
         const shown = `<${tag}${id ? ` id="${id}"` : ''}${classes ? ` class="${clip(classes, 30)}"` : ''}>`;
         hazards.push({ level: 'risk', message: `Removes empty ${shown}, which scripts may fill (${named.map((token) => `\`${token}\``).join(', ')})` });
@@ -513,7 +526,9 @@ export function findHazards(name, context, before, after) {
     /** @param {string} html */
     const tokens = (html) => [...new Set(elementsOf(html).filter((element) => element.tagName === 'style').flatMap((element) => namesOf(readStyles(textOf(element)).rules).filter((token) => !token.startsWith('['))))];
     const gone = removed(tokens(before), tokens(after));
-    const named = gone.filter((token) => context.scriptStrings.has(token.slice(1)));
+    const fold = foldFor(before);
+    const known = new Set([...context.scriptStrings].map(fold));
+    const named = gone.filter((token) => known.has(fold(token.slice(1))));
     if (named.length) {
       hazards.push({ level: 'risk', message: `Removes rules for ${named.slice(0, MAX_PER_KIND).map((token) => `\`${token}\``).join(', ')}, which scripts name and may add` });
     }
@@ -544,10 +559,7 @@ export function findHazards(name, context, before, after) {
     /** @param {string} html */
     const ids = (html) => elementsOf(html).flatMap((element) => element.tagName === 'script' || element.tagName === 'style' ? attr(element, 'id') ?? [] : []);
     const gone = removed(ids(before), ids(after));
-    // Selectors match IDs regardless of the case of ASCII letters in quirks mode
-    const quirks = String(parse(before).mode) === 'quirks';
-    /** @param {string} id */
-    const fold = (id) => quirks ? id.replace(/[A-Z]+/g, (letters) => letters.toLowerCase()) : id;
+    const fold = foldFor(before);
     for (const [refs, use] of /** @type {const} */ ([[context.scriptStrings, 'scripts name and may look up'], [context.idRefs, 'style sheets select on']])) {
       const known = new Set([...refs].map(fold));
       const named = gone.filter((id) => known.has(fold(id)));

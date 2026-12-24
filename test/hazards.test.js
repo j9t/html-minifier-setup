@@ -143,6 +143,28 @@ describe('`findHazards`', () => {
     assert.strictEqual(levels(findHazards('collapseWhitespace', context, '<p id="a\u00A0z">a\nb</p>', '<p id="a\u00A0z">a b</p>'), 'check').length, 1);
   });
 
+  test('Matches whitespace rules by class names and IDs regardless of case in quirks mode only', async () => {
+    for (const selector of ['.Poem', '#Verse']) {
+      const context = await analyze(`<style>${selector} { white-space: pre-line }</style>`);
+      const [before, after] = ['<p class="poem" id="verse">a\nb</p>', '<p class="poem" id="verse">a b</p>'];
+      assert.strictEqual(levels(findHazards('collapseWhitespace', context, before, after), 'check').length, 1, selector);
+      assert.deepStrictEqual(findHazards('collapseWhitespace', context, `<!doctype html>${before}`, `<!doctype html>${after}`), [], selector);
+    }
+  });
+
+  test('Flags removed elements and style rules that scripts name regardless of case in quirks mode only', async () => {
+    const context = await analyze('<script>document.querySelector(".Menu"); document.querySelector("#Main")</script>');
+    for (const [name, before, after] of /** @type {const} */ ([
+      ['removeEmptyElements', '<div class="menu"></div><p id="main"></p><p>a</p>', '<p>a</p>'],
+      ['removeUnusedCSS', '<style>.menu{color:red}#main{color:red}</style>', '<style></style>']
+    ])) {
+      const messages = levels(findHazards(name, context, before, after), 'risk').map((hazard) => hazard.message).join();
+      assert.match(messages, /menu/, name);
+      assert.match(messages, /main/, name);
+      assert.deepStrictEqual(findHazards(name, context, `<!doctype html>${before}`, `<!doctype html>${after}`), [], name);
+    }
+  });
+
   test('Matches whitespace rules by attribute selectors whatever their values hold', async () => {
     for (const [selector, element] of [['a[href$=".txt"]', '<a href="x.txt">'], ['[title="a b"]', '<p title="a b">'], ['p[class~=x]', '<p class="x">'], ['a[href=\\#main]', '<a href="#main">']]) {
       const context = await analyze(`<style>${selector} { white-space: pre-line }</style>`);

@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 * Stopped crashing (“Response has been disposed”) where pages close while files from other origins are still loading
 * Stopped treating files from other origins as failed for all loads where the page first requesting them closed before they arrived
 * Recognized IDs and classes with non-ASCII characters, and attribute names with escapes, in scripts
+* Matched classes and IDs regardless of case for pages in quirks mode, as browsers do
 
 ### Added
 
